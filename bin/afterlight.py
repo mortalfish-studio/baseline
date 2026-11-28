@@ -2903,8 +2903,16 @@ def beatport_press_play(url, wait=20, first=False):
         items = reply.get("items", [])
         # On a track page, wait for the track's own part (its "Track …" row)
         # to be drawn, so the first Play is the track's, not Recommendations'.
-        drawn = not track or any(str(i.get("row", "")).startswith("Track ") for i in items)
-        if here == target and drawn and any(i.get("testid") == "play-button" for i in items):
+        # (Its row reads "Track …" on a wide page; on a narrower one just its
+        # price, so the Play near the top of the page counts as well: the
+        # Recommendations' ones are further down.)
+        drawn = not track or any(str(i.get("row", "")).startswith("Track ") for i in items) \
+            or any(i.get("testid") == "play-button" and 0 < (i.get("y") or 0) < 450 for i in items)
+        # A track's page is known by its number: Beatport sends you on to its
+        # own spelling of the name in the address ("…-extended-version"), which
+        # the one asked for needn't match, and Play was then never pressed.
+        there = bool(re.search(rf"/track/[^/]+/{track.group(1)}$", here)) if track else here == target
+        if there and drawn and any(i.get("testid") == "play-button" for i in items):
             if beatport_player_playing() and right_track():
                 return True
             beatport_bridge({"type": "page", "op": {"type": "click", "testid": "^play-button$", "region": "page",
