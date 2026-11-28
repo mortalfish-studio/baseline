@@ -324,7 +324,7 @@ Item {
     return { uid: song.uid, title: song.title || "", artist: song.artist || "", thumb: song.thumb || "",
              service: song.service || "", why: song.why || "", chapter: song.chapter || "",
              bpm: song.bpm || 0, key: song.key || "", energy: song.energy || 0, length: song.length || 0,
-             from: song.from || "",
+             from: song.from || "", by: song.by || "", note: song.note || "",
              warn: (song.warn || []).join(",") }
   }
   function sameRow(a, b) {
@@ -3399,6 +3399,8 @@ Item {
                   required property string thumb
                   required property string service
                   required property string why
+                  required property string by          // a guest's request: who asked
+                  required property string note        // and their dedication
                   required property string chapter
                   required property string warn
                   required property string from
@@ -3641,8 +3643,11 @@ Item {
                           readonly property bool showWhy: rowHover.hovered && reasons !== ""
                           text: showWhy ? "◆ " + reasons + "  ·  " + slot.artist
                                 : root.serviceGlyph(slot.service) + "  " + slot.artist
-                                  + (rowHover.hovered ? (slot.from !== "" ? "  ·  " + slot.from : "")
-                                                      : slot.why !== "" ? "  ·  ✦ " + slot.why : "")
+                                  // A guest's request says who asked (and, on hover, what they wrote).
+                                  + (slot.by !== "" ? "  ·  󰄜 " + strings.t("deck.requestedBy").arg(slot.by)
+                                                      + (rowHover.hovered && slot.note !== "" ? "  ·  “" + slot.note + "”" : "")
+                                     : rowHover.hovered ? (slot.from !== "" ? "  ·  " + slot.from : "")
+                                                        : slot.why !== "" ? "  ·  ✦ " + slot.why : "")
                           font.family: "Iosevka Nerd Font Propo"
                           font.pixelSize: Style.font.caption
                           color: showWhy ? Commons.Color.warning : root.ink
