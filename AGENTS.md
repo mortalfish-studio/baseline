@@ -25,6 +25,8 @@ python3 -m unittest discover -s tests -q   # must pass
 afterlight check                            # every part in place
 ```
 
+The Deck's mixing isn't covered by the unit tests alone: after changing how songs are mixed, started or handed over, run `tools/deck_live.py` (or just the scenarios it touches: `tools/deck_live.py --list`). It plays real Beatport songs on the laptop, replaces the Deck's set, and takes a few minutes a scenario.
+
 Panel QML changes need `omarchy restart shell`; check `journalctl --user --since -2min | grep -i qml` for errors and look at the result (screenshot) before calling it done.
 
 ## Rules
