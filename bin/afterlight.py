@@ -7756,13 +7756,16 @@ def deck_guests_heal(deck):
 
 def deck_guests_off(awake=False):
     guests = deck_read().get("guests") or {}
+    # Closed in the Deck first, then the server stopped: the other way round,
+    # the watcher could see "open, but its server has gone" in between and
+    # start it again (deck_guests_heal), and Close did nothing.
+    if guests:
+        deck_update(lambda d: d.update(guests=None))
     if deck_guests_alive(guests):
         try:
             os.kill(guests["pid"], 15)
         except OSError:
             pass
-    if guests:
-        deck_update(lambda d: d.update(guests=None))
     DECK_GUESTS_QR.unlink(missing_ok=True)
     if not awake:
         deck_awake(False)
@@ -9963,9 +9966,21 @@ def deck_build_top_up(found, minutes, service, brief, seen, spare=None):
     return found[:at] + added + found[at:]
 
 
+def deck_end_wind_down(found):
+    """A built set that has chapters ends on a wind-down: asked for a number
+    of songs, the agent now and then stops at the peak. Its last song (the
+    last two of a set of twelve or more) is the wind-down."""
+    named = [s for s in found if s.get("chapter")]
+    if len(found) >= 5 and len(named) >= len(found) // 2 and found[-1].get("chapter") != CHAPTERS[3]:
+        for song in found[-(2 if len(found) >= 12 else 1):]:
+            song["chapter"] = CHAPTERS[3]
+    return found
+
+
 def deck_build_land(found, replace, after=False):
     """A built set goes into the Deck: in place of the set, before it (up
     next), or after it."""
+    deck_end_wind_down(found)
     lengths = deck_note_lengths(found)
     seconds = deck_seconds(found, lengths)[0]
     def place(d):

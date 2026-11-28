@@ -2136,6 +2136,15 @@ class MixTests(TempCase):
         al.deck_update(lambda d: d.update(mixNow={"from": "in", "to": "x", "stage": "stopped"}, set=[y for y in d["set"] if y["uid"] != "x"]))
         self.assertNotIn("x", [y["uid"] for y in al.deck_read()["set"]])          # a mix that was stopped holds nothing
 
+    def test_a_built_set_ends_on_a_wind_down(self):
+        made = lambda names: [{"uid": str(i), "chapter": c} for i, c in enumerate(names)]
+        got = al.deck_end_wind_down(made(["Warm up", "Warm up", "Build", "Build", "Build", "Peak", "Peak", "Peak"]))
+        self.assertEqual([s["chapter"] for s in got][-2:], ["Peak", "Wind down"])
+        done = made(["Warm up", "Build", "Peak", "Peak", "Wind down"])
+        self.assertEqual([s["chapter"] for s in al.deck_end_wind_down(done)], ["Warm up", "Build", "Peak", "Peak", "Wind down"])
+        plain = [{"uid": str(i)} for i in range(8)]
+        self.assertFalse(any("chapter" in s for s in al.deck_end_wind_down(plain)))      # a set without chapters stays without
+
     def test_a_length_that_is_not_one_is_none(self):
         self.assertEqual(al.sane_length(429), 429)
         self.assertEqual(al.sane_length(9223372036854), 0)          # a browser's "not known yet"
