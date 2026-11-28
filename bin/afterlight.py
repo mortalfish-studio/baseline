@@ -9794,7 +9794,31 @@ def deck_build_land(found, replace, after=False):
             d["pinned"] = []
     deck_edit(place)
     deck_after_edit()
-    toast(f"Your set is ready: {len(found)} songs, {deck_clock(seconds)}", f"{found[0]['title']} → {found[-1]['title']}", glyph="✦")
+    draft = deck_save_draft(found)
+    toast(f"Your set is ready: {len(found)} songs, {deck_clock(seconds)}",
+          f"{found[0]['title']} → {found[-1]['title']}" + (f" · kept as “{draft}”" if draft else ""), glyph="✦")
+
+
+DECK_DRAFTS = 5                # built sets kept as drafts, newest first
+
+
+def deck_save_draft(found):
+    """A set that was just built, kept among your sets as a draft (so it's
+    there to come back to whatever happens to the Deck): named for what it
+    was built from, replacing a draft of the same name, the oldest going
+    once there are more than five. Saving it under a name of your own
+    makes it a set like any other. Returns its name."""
+    if not found:
+        return ""
+    what = str(found[0].get("from") or "").lstrip("✦ ").strip() or found[0].get("title", "")
+    what = re.sub(r"^music that (grows|carries on) from\s+", "", what, flags=re.I).strip("«» ")
+    name = clean_text(f"Draft · {what}", 60)
+    saved = [x for x in deck_sets() if x["name"].lower() != name.lower()]
+    for old in [x for x in saved if x.get("draft")][DECK_DRAFTS - 1:]:
+        saved.remove(old)
+    saved.insert(0, {"name": name, "saved": time.time(), "draft": True, "songs": [deck_set_song(x) for x in found][:300]})
+    write_atomic(DECK_SETS, json.dumps(saved[:50]))
+    return name
 
 
 def deck_clock(seconds):

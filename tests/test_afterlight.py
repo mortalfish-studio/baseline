@@ -2061,6 +2061,22 @@ class MixTests(TempCase):
         self.assertEqual([night[i]["chapter"] for i in (0, 5, 10, 17, 18, 25, 26, 29)],
                          ["Warm up", "Warm up", "Build", "Build", "Peak", "Peak", "Wind down", "Wind down"])
 
+    def test_a_built_set_is_kept_as_a_draft(self):
+        def built(n, what):
+            return [{"uid": f"b{n}{i}", "service": "beatport", "id": str(n * 10 + i), "title": f"S{n}-{i}", "artist": "A",
+                     "from": "✦ " + what} for i in range(3)]
+        name = al.deck_save_draft(built(0, "music that grows from Movin' To The Sun by HUGEL"))
+        self.assertEqual(name, "Draft · Movin' To The Sun by HUGEL")
+        got = al.deck_sets()[0]
+        self.assertTrue(got["draft"]); self.assertEqual(len(got["songs"]), 3)
+        al.deck_save_draft(built(1, "music that grows from Movin' To The Sun by HUGEL"))     # built again: the one draft, renewed
+        self.assertEqual([x["name"] for x in al.deck_sets()].count(name), 1)
+        self.assertEqual(al.deck_sets()[0]["songs"][0]["title"], "S1-0")
+        for n in range(2, 9):
+            al.deck_save_draft(built(n, f"party {n}"))
+        self.assertEqual(sum(1 for x in al.deck_sets() if x.get("draft")), al.DECK_DRAFTS)   # only the last five drafts
+        self.assertEqual(al.deck_save_draft([]), "")
+
     def test_a_length_that_is_not_one_is_none(self):
         self.assertEqual(al.sane_length(429), 429)
         self.assertEqual(al.sane_length(9223372036854), 0)          # a browser's "not known yet"
