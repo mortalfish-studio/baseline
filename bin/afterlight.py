@@ -2459,6 +2459,18 @@ def toast(title, detail="", art="", glyph="󰜟"):
 # song and second and pauses the laptop. The laptop keeps playing until the
 # room has started, so there's no gap.
 
+def sane_length(seconds):
+    """A song's length as a player reports it, or 0 when it's not one: a
+    browser gives a page that hasn't loaded its song yet a length of
+    9,223,372,036,854 seconds (the biggest number it has), and anything
+    drawn or timed from that goes very wrong."""
+    try:
+        seconds = int(seconds)
+    except (TypeError, ValueError):
+        return 0
+    return seconds if 0 < seconds < 24 * 3600 else 0
+
+
 def laptop_track():
     """What the laptop plays (MPRIS): title, artist, album, position in
     seconds, and the player's bus name. Playing players first."""
@@ -2484,7 +2496,7 @@ def laptop_track():
                       "artist": clean_text(", ".join(artists) if isinstance(artists, list) else str(artists), 120),
                       "album": clean_text((meta.get("xesam:album") or {}).get("data", ""), 120),
                       "position": int(position) // 1_000_000 if isinstance(position, int) else 0,
-                      "length": int((meta.get("mpris:length") or {}).get("data", 0) or 0) // 1_000_000,
+                      "length": sane_length(int((meta.get("mpris:length") or {}).get("data", 0) or 0) // 1_000_000),
                       "playing": prop("PlaybackStatus") == "Playing", "player": name})
     found.sort(key=lambda t: not t["playing"])
     return found[0] if found else None
@@ -4995,7 +5007,7 @@ def deck_status(deck):
                     "title": look.get("title") or (song["title"] if right else ""), "reach": True}
     reached = laptop_track()
     track = reached or {}
-    return {"time": track.get("position", 0), "length": track.get("length", 0), "playing": bool(track.get("playing")),
+    return {"time": track.get("position", 0), "length": sane_length(track.get("length", 0)), "playing": bool(track.get("playing")),
             "title": track.get("title", ""), "reach": reached is not None}
 
 
@@ -5490,6 +5502,8 @@ def deck_mix_cue(a, b, live, idle, url_b, say, route=None, wanted=lambda: True, 
     if not plan:
         say("too short to mix out of", length_a)
         return None
+    # Where a song's beats fall was a guess: the first check comes sooner, to put it right.
+    unsure = not (clear(grid_a) and clear(grid_b))
     def cue(plan):
         cued = mix_op(idle, {"type": "cue", "time": plan["entry"], "rate": plan["rate"]}, timeout=10)
         look = mix_op(live, {"type": "look"})
@@ -5531,7 +5545,7 @@ def deck_mix_cue(a, b, live, idle, url_b, say, route=None, wanted=lambda: True, 
     mix_op(idle, {"type": "go", "start": enter_ms, "time": plan["entry"], "rate": plan["rate"], "preroll": 3,
                   "until": end_ms + 20000, "lanes": mix_wall(plan["lanes"]["b"], start_ms)},
            timeout=max(10, lead + 10))
-    plan.update(startMs=start_ms, endMs=end_ms, live=idle)
+    plan.update(startMs=start_ms, endMs=end_ms, live=idle, unsure=unsure)
     return plan
 
 
@@ -5763,6 +5777,8 @@ def mix_resync(plan, old):
     if time.time() < begin:
         time.sleep(begin - time.time())
     seconds = max(5, min(MIX_SYNC_LISTEN, plan["swap"] - plan["enter"] - 4))
+    if plan.get("unsure"):
+        seconds = 4             # the beats were lined up on a guess: hear them and put them right at once
     heard = {}
     def listen(deck):
         heard[deck] = mix_op(deck, {"type": "envelope", "seconds": seconds}, timeout=seconds + 8)

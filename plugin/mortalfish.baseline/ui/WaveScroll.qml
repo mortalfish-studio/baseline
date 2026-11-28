@@ -32,6 +32,10 @@ Item {
   property color ink: Commons.Color.popups.text
   clip: true
 
+  // Lengths as given can be nonsense (a player that hasn't loaded its song says
+  // trillions of seconds): never sized from, only from these.
+  readonly property real safeLen: len > 0 && len < 86400 ? len : 210
+  readonly property real safeNextLen: nextLen > 0 && nextLen < 86400 ? nextLen : 210
   readonly property real mid: Math.round((height - 7) / 2)
   readonly property real pps: width / Math.max(1, wide)          // pixels a second
   readonly property real squeeze: 3                              // the strips are painted this much narrower, and stretched
@@ -64,7 +68,9 @@ Item {
     property real dir: -1               // -1: up from the line; 1: down
     property color tone: "white"
     property real px: 1                 // pixels a second, as painted
-    width: Math.max(1, Math.ceil(len * px))
+    // Never wider than a few screens, whatever the song's length: a drawing this
+    // is painted into costs memory by its size.
+    width: Math.max(1, Math.min(4096, Math.ceil(len * px)))
     height: lane.height
     // Out of the lane's sight (it clips), not hidden: a hidden Canvas never paints.
     y: lane.height + 8
@@ -104,14 +110,14 @@ Item {
     }
   }
 
-  Strip { id: topStrip; env: lane.env; len: lane.len; dir: -1; tone: lane.outColor; px: lane.pps / lane.squeeze; shown: topFaint }
-  Strip { id: underStrip; env: lane.nextEnv; len: lane.nextLen; dir: 1; tone: lane.inColor; px: lane.pps / lane.squeeze / Math.max(0.5, lane.nextRate); shown: underFaint }
+  Strip { id: topStrip; env: lane.env; len: lane.safeLen; dir: -1; tone: lane.outColor; px: lane.pps / lane.squeeze; shown: topFaint }
+  Strip { id: underStrip; env: lane.nextEnv; len: lane.safeNextLen; dir: 1; tone: lane.inColor; px: lane.pps / lane.squeeze / Math.max(0.5, lane.nextRate); shown: underFaint }
 
   // The top song: all of it faint, and what's played at full strength over it.
   ShaderEffectSource {
     id: topFaint
     sourceItem: topStrip; live: false
-    x: lane.xOf(0); width: lane.len * lane.pps; height: lane.height
+    x: lane.xOf(0); width: lane.safeLen * lane.pps; height: lane.height
     opacity: 0.32
     onScheduledUpdateCompleted: topLit.scheduleUpdate()
   }
@@ -121,7 +127,7 @@ Item {
     ShaderEffectSource {
       id: topLit
       sourceItem: topStrip; live: false
-      x: lane.xOf(0) - parent.x; width: lane.len * lane.pps; height: lane.height
+      x: lane.xOf(0) - parent.x; width: lane.safeLen * lane.pps; height: lane.height
     }
   }
   // The next song, waiting: faint, from where it will come in.
@@ -129,7 +135,7 @@ Item {
     id: underFaint
     visible: lane.nextStart >= 0 && (lane.nextEnv || []).length > 1
     sourceItem: underStrip; live: false
-    x: lane.xOf(lane.nextStart); width: lane.nextLen / Math.max(0.5, lane.nextRate) * lane.pps; height: lane.height
+    x: lane.xOf(lane.nextStart); width: lane.safeNextLen / Math.max(0.5, lane.nextRate) * lane.pps; height: lane.height
     opacity: 0.26
   }
 
@@ -154,14 +160,14 @@ Item {
 
   // Along the bottom, the whole song as a hairline: how far through, and where its mix falls.
   Rectangle { y: lane.height - 3; width: parent.width; height: 2; color: lane.ink; opacity: 0.1 }
-  Rectangle { y: lane.height - 3; width: parent.width * Math.max(0, Math.min(1, lane.now / Math.max(1, lane.len))); height: 2; color: lane.outColor; opacity: 0.85 }
+  Rectangle { y: lane.height - 3; width: parent.width * Math.max(0, Math.min(1, lane.now / lane.safeLen)); height: 2; color: lane.outColor; opacity: 0.85 }
   Rectangle {
     visible: lane.bandFrom >= 0 && lane.bandSeconds > 0
-    x: parent.width * Math.max(0, Math.min(1, lane.bandFrom / Math.max(1, lane.len))); y: lane.height - 3
-    width: Math.max(2, parent.width * lane.bandSeconds / Math.max(1, lane.len)); height: 2
+    x: parent.width * Math.max(0, Math.min(1, lane.bandFrom / lane.safeLen)); y: lane.height - 3
+    width: Math.max(2, parent.width * lane.bandSeconds / lane.safeLen); height: 2
     color: lane.inColor; opacity: 0.8
   }
-  Rectangle { x: parent.width * Math.max(0, Math.min(1, lane.now / Math.max(1, lane.len))) - 1; y: lane.height - 5; width: 2; height: 6; color: lane.ink; opacity: 0.9 }
+  Rectangle { x: parent.width * Math.max(0, Math.min(1, lane.now / lane.safeLen)) - 1; y: lane.height - 5; width: 2; height: 6; color: lane.ink; opacity: 0.9 }
 
   // Now.
   Rectangle { x: lane.width * lane.needleAt - 3; width: 6; height: lane.mid; color: lane.ink; opacity: 0.08 }

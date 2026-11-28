@@ -185,6 +185,8 @@ Item {
     onTextChanged: {
       try {
         const v = JSON.parse(text)
+        // A length that isn't one (a player still loading says trillions of seconds) is none.
+        if (!(v.length > 0 && v.length < 86400)) v.length = 0
         // Still the song before (the watcher reports it for a moment after a change):
         // the new one's clock comes from the mix that brought it in, else starts at nothing.
         if (v.uid && root.now && v.uid !== root.now.uid) return root.handOverClock()
@@ -214,7 +216,7 @@ Item {
     onTriggered: {
       const viz = root.stageOn ? stageViz : deckViz
       const levels = viz ? (viz.levels || []) : []
-      const len = Math.max(1, root.pos.length || root.lengthOf(root.now))
+      const len = root.songLen
       if (!levels.length || root.pos.uid !== root.now.uid) return
       if (root.learningUid !== root.now.uid) {
         root.learningUid = root.now.uid
@@ -612,6 +614,9 @@ Item {
   // When each song starts (from now), the chapters, what's folded, picked or
   // filtered. A song whose length isn't known yet counts as 3:30.
   function lengthOf(song) { return song && song.length ? song.length : 210 }
+  // The playing song's length, never a nonsense one (a player still loading its
+  // page reports trillions of seconds; anything sized from that eats the memory).
+  readonly property real songLen: pos.length > 0 && pos.length < 86400 ? pos.length : Math.max(1, lengthOf(now))
   readonly property real nowLeft: now ? Math.max(0, (pos.length || lengthOf(now)) - shownTime) : 0
   readonly property var startsAt: {
     const out = []
@@ -1202,6 +1207,7 @@ Item {
           }
           // Party: the stage, guests' requests, the lock.
           ActionButton {
+            quiet: true
             icon: "󰐯"
             text: strings.t("deck.stage")
             tone: root.teal
@@ -1209,12 +1215,14 @@ Item {
             onClicked: root.stageOn = true
           }
           ActionButton {
+            quiet: true
             icon: "󰄜"
             text: root.requests.length ? strings.tn("deck.requestsCount", root.requests.length).arg(root.requests.length) : strings.t("deck.guests")
             tone: root.guests || root.requests.length ? root.amber : root.teal
             onClicked: root.guestsOpen = !root.guestsOpen
           }
           ActionButton {
+            quiet: true
             id: lockButton
             icon: root.locked ? "󰌾" : "󰍁"
             text: root.locked ? (root.unlockHeld > 0 ? strings.t("deck.unlockHold") : strings.t("deck.locked")) : strings.t("deck.lock")
@@ -1229,6 +1237,7 @@ Item {
             Timer { id: unlockTimer; interval: 1000; onTriggered: { root.unlockHeld = 0; root.run(["deck", "lock", "off"]) } }
           }
           ActionButton {
+            quiet: true
             visible: root.popped
             icon: "⤓"
             text: strings.t("deck.sendHome")
@@ -2326,7 +2335,7 @@ Item {
                   readonly property real nextStart: !root.nextSong ? -1
                       : lined ? root.bandStart + (root.mixInfo.enter || 0) - (root.mixInfo.entry || 0) / (root.mixInfo.rate || 1)
                       : root.nextMixed && root.plannedStart >= 0 ? root.plannedStart
-                      : Math.max(1, root.pos.length || root.lengthOf(root.now)) - (root.deck.crossfade !== false ? 8 : 0)
+                      : root.songLen - (root.deck.crossfade !== false ? 8 : 0)
                   Behavior on zoom { NumberAnimation { duration: Style.duration(900); easing.type: Easing.OutCubic } }
                   DeckVisualizer {
                     // Under the wave, in a strip of its own: the sound, live.
@@ -2348,7 +2357,7 @@ Item {
                     height: 64
                     visible: !oneDeck.live
                     env: root.envOf(root.now)
-                    len: Math.max(1, root.pos.length || root.lengthOf(root.now))
+                    len: root.songLen
                     time: root.shownTime
                     playing: root.seen && !root.stageOn && root.deck.playing && root.pos.playing !== false
                     litFrom: root.now && root.mixInfo.to === root.now.uid ? (root.mixInfo.entry || 0) : 0
@@ -2366,7 +2375,7 @@ Item {
                     height: 64
                     visible: oneDeck.live
                     env: root.envOf(root.now)
-                    len: Math.max(1, root.pos.length || root.lengthOf(root.now))
+                    len: root.songLen
                     time: root.shownTime
                     playing: root.deck.playing && root.pos.playing !== false
                     litFrom: root.now && root.mixInfo.to === root.now.uid ? (root.mixInfo.entry || 0) : 0
@@ -2594,9 +2603,13 @@ Item {
                   JobLink {
                     visible: !root.locked
                     label: strings.t("deck.jobOrder")
-                    value: root.bumps > 0 ? strings.tn("deck.orderBumps", root.bumps).arg(root.bumps) : strings.t("deck.orderFlows")
+                    // Only what's coming soon asks for a look: a long set always has a bump
+                    // somewhere, and a warning that never goes away is just noise.
+                    readonly property int soon: (root.deck.set || []).slice(0, 5).filter(s => (s.warn || []).length > 0).length
+                    value: soon > 0 ? strings.tn("deck.orderBumpsSoon", soon).arg(soon)
+                         : root.bumps > 0 ? strings.tn("deck.orderBumps", root.bumps).arg(root.bumps) : strings.t("deck.orderFlows")
                     lit: false
-                    warn: root.bumps > 0
+                    warn: soon > 0
                     on: root.shapeOpen
                     onTapped: { root.shapeOpen = !root.shapeOpen; root.autodjOpen = false; root.mixOpen = false; root.saving = false; root.filterOpen = false }
                   }
@@ -2998,24 +3011,6 @@ Item {
                   }
                 }
                 Label { Layout.leftMargin: 14; Layout.fillWidth: true; text: strings.t("deck.mixLengthAbout"); font.pixelSize: Style.font.caption; opacity: 0.5; elide: Text.ElideRight }
-              }
-              // How a mix's close-up shows the two songs: one above the other, or halves of one strip.
-              RowLayout {
-                visible: root.canMix
-                spacing: 0
-                PanelLabel { text: strings.t("deck.mixView") }
-                Segmented {
-                  tone: root.teal; ink: root.ink
-                  dim: !root.mixing
-                  current: root.deck.mixView === "split" || root.deck.mixView === "stacked" ? root.deck.mixView : "overlap"
-                  model: [{ key: "overlap", label: strings.t("deck.mixViewOverlap") }, { key: "stacked", label: strings.t("deck.mixViewStacked") },
-                          { key: "split", label: strings.t("deck.mixViewSplit") }]
-                  onPicked: function(key) {
-                    root.deck = Object.assign({}, root.deck, { mixView: key })
-                    root.run(["deck", "mixes", "view", key])
-                  }
-                }
-                Label { Layout.leftMargin: 14; Layout.fillWidth: true; text: strings.t("deck.mixViewAbout"); font.pixelSize: Style.font.caption; opacity: 0.5; elide: Text.ElideRight }
               }
               // Songs that aren't mixed: a crossfade or straight on, on the laptop and in a room.
               RowLayout {
@@ -3735,7 +3730,7 @@ Item {
                         color: Util.alpha(root.ink, 0.12)
                         Rectangle {
                           height: parent.height; radius: 1.5
-                          width: parent.width * Math.min(1, root.shownTime / Math.max(1, root.pos.length || root.lengthOf(root.now)))
+                          width: parent.width * Math.min(1, root.shownTime / root.songLen)
                           gradient: Gradient { orientation: Gradient.Horizontal; GradientStop { position: 0; color: root.amber } GradientStop { position: 1; color: root.teal } }
                         }
                       }
@@ -4489,7 +4484,7 @@ Item {
                 anchors.fill: parent
                 visible: !stageWave.live
                 env: root.envOf(root.now)
-                len: Math.max(1, root.pos.length || root.lengthOf(root.now))
+                len: root.songLen
                 time: root.shownTime
                 playing: stageView.visible && root.deck.playing && root.pos.playing !== false
                 litFrom: root.now && root.mixInfo.to === root.now.uid ? (root.mixInfo.entry || 0) : 0
@@ -4508,7 +4503,7 @@ Item {
               visible: stageWave.live
               wide: 75
               env: root.envOf(root.now)
-              len: Math.max(1, root.pos.length || root.lengthOf(root.now))
+              len: root.songLen
               time: root.shownTime
               playing: stageView.visible && root.deck.playing && root.pos.playing !== false
               litFrom: root.now && root.mixInfo.to === root.now.uid ? (root.mixInfo.entry || 0) : 0
@@ -4535,7 +4530,7 @@ Item {
               Layout.fillWidth: true
               height: 4; radius: 2
               color: Util.alpha(root.ink, 0.12)
-              readonly property real len: Math.max(1, root.pos.length || root.lengthOf(root.now))
+              readonly property real len: root.songLen
               // Where the mix will run (or runs), as on the Deck's waveform: a band
               // in its style's colour under the progress, and a tick at the takeover.
               Rectangle {

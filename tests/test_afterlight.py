@@ -1965,6 +1965,13 @@ class MixTests(TempCase):
         self.assertLessEqual(plan["start"] + plan["seconds"], 305)
         self.assertIsNone(al.mix_plan(a, b, 305, 0.0, 0.0, 0.48, 0.48, style="swap", bars=0, soonest=300))   # no room at all
 
+    def test_a_length_that_is_not_one_is_none(self):
+        self.assertEqual(al.sane_length(429), 429)
+        self.assertEqual(al.sane_length(9223372036854), 0)          # a browser's "not known yet"
+        self.assertEqual(al.sane_length(-3), 0)
+        self.assertEqual(al.sane_length(None), 0)
+        self.assertEqual(al.sane_length("x"), 0)
+
     def test_mix_points_vary_but_hold_for_a_song(self):
         shape = {"outro": 368.6, "lift": 61.4, "turns": [250.0, 300.0]}
         picks = [al.mix_points(shape, f"song{i}") for i in range(60)]
