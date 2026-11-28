@@ -4286,7 +4286,7 @@ DECK_DETAILS_LOCK = STATE.parent / "deck-details.lock"
 DECK_UNDO = STATE.parent / "deck-undo.json"           # the set before each of the last changes
 DECK_SETS = STATE.parent / "deck-sets.json"           # sets you saved
 DECK_EMPTY = {"now": None, "set": [], "played": [], "pinned": [], "where": {"kind": "laptop"}, "playing": False,
-              "paused": False, "sleep": None, "crossfade": True, "mixes": True, "mixStyle": None, "mixBars": 0, "mixView": "stacked", "mixPicks": {},
+              "paused": False, "sleep": None, "crossfade": True, "mixes": True, "mixStyle": None, "mixBars": 0, "mixView": "overlap", "mixPicks": {},
               "mixNow": None, "mixDeck": None,
               "autodj": False, "autodjAt": 0, "handoff": "",
               "pushed": [], "pushedFrom": 1, "expect": None, "was": None, "updated": 0,
@@ -5564,13 +5564,13 @@ def deck_mix_preview(deck):
 
 
 def deck_mix_set(d, args):
-    """deck mixes style <style|auto>, bars <0|8|16|32>, view <stacked|split>, pick <uid> <style|auto>."""
+    """deck mixes style <style|auto>, bars <0|8|16|32>, view <overlap|stacked|split>, pick <uid> <style|auto>."""
     if args[:1] == ["style"] and len(args) == 2 and args[1] in MIX_STYLES + ("auto",):
         d["mixStyle"] = None if args[1] == "auto" else args[1]
         d["mixes"] = True
     elif args[:1] == ["bars"] and len(args) == 2 and args[1].isdigit() and int(args[1]) in MIX_LENGTHS:
         d["mixBars"] = int(args[1])
-    elif args[:1] == ["view"] and len(args) == 2 and args[1] in ("stacked", "split"):
+    elif args[:1] == ["view"] and len(args) == 2 and args[1] in ("overlap", "stacked", "split"):
         d["mixView"] = args[1]
     elif args[:1] == ["pick"] and len(args) == 3 and args[2] in MIX_STYLES + ("auto",):
         picks = {u: v for u, v in (d.get("mixPicks") or {}).items()
@@ -5700,6 +5700,7 @@ def mix_gap(env_a, env_b, beat, within=None):
 
 MIX_SYNC_LISTEN = 10           # seconds both decks are heard together at the start of a mix
 MIX_SYNC_DRIFT = 0.06          # the most the beats can drift between two re-checks (s): more is a mis-hearing
+MIX_SYNC_EASE = 0.6            # how much of a re-check's gap is taken up at once
 MIX_SYNC_BEND = 0.005          # the most a re-check bends the new song's tempo (of it)
 MIX_SYNC_SURE = 1.25            # how clearly the two must line up to be nudged
 MIX_SYNC_SMALL = 0.006         # seconds: closer than this is left be
@@ -5773,7 +5774,9 @@ def mix_resync(plan, old):
             mix_log("sync again", {**told(), "nudged": False})
             last, drift = None, 0.0
             continue
-        op = {"type": "shift", "seconds": round(gap * rate, 4)}
+        # Most of the way, not all of it: readings a few bars apart differ by
+        # 10-20 ms on their own, and chasing each one whole swings back and forth.
+        op = {"type": "shift", "seconds": round(gap * rate * MIX_SYNC_EASE, 4)}
         if last and abs(gap) >= MIX_SYNC_SMALL and drift * gap > 0:
             # b fell behind by gap over that time, and did last time too: it plays
             # that much too slowly (one reading alone may just be the listening).
@@ -7629,7 +7632,10 @@ def deck_guests_serve(token):
             if where == "now":
                 deck = deck_read()
                 gid = str((query.get("gid") or [""])[0])
-                show = lambda x: {"title": x.get("title", ""), "artist": x.get("artist", ""), "thumb": x.get("thumb", "")}
+                # A song that came without a cover (Beatport's) shows the one found for it.
+                found = deck_details_read()
+                show = lambda x: {"title": x.get("title", ""), "artist": x.get("artist", ""),
+                                  "thumb": x.get("thumb") or (found.get(deck_song_key(x)) or {}).get("art", "")}
                 now = deck.get("now")
                 votes = (deck.get("votes") or {}).get(now["uid"], {}) if now else {}
                 closes = deck.get("lastCall") or 0
@@ -8794,7 +8800,7 @@ def deck_command(settings, args):
         print("Mixing into", deck_read()["set"][0]["title"], "at the next phrase.")
     elif action == "mixes" and len(args) >= 3:
         if not deck_update(lambda d: deck_mix_set(d, args[1:])):
-            sys.exit("deck mixes style <" + "|".join(MIX_STYLES) + "|auto> · bars <0|8|16|32> · view <stacked|split> · pick <uid> <style|auto>")
+            sys.exit("deck mixes style <" + "|".join(MIX_STYLES) + "|auto> · bars <0|8|16|32> · view <overlap|stacked|split> · pick <uid> <style|auto>")
     elif action == "crossfade" and len(args) == 2 and args[1] in {"on", "off"}:
         deck_update(lambda d: deck_crossfade(d, args[1] == "on"))
     elif action == "sleep" and len(args) == 2:

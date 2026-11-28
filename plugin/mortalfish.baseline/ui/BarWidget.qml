@@ -708,6 +708,8 @@ BarWidget {
       if (stale && root.trackWaits < 3) { root.trackWaits++; trackSettle.restart(); return }
       root.trackShown = root.trackKey
       root.trackArtShown = p.trackArtUrl || ""
+      // The Deck is on screen and shows the song itself: a popup over its title says nothing new.
+      if (deckLoader.item && deckLoader.item.seen) return
       const from = p.identity === "Chrome" || !p.identity ? root.musicSourceInfo.name : p.identity
       // Both popups sit at the top: take over from "Next track" rather than stack on it.
       Quickshell.execDetached(["omarchy-shell", "osd", "close"])

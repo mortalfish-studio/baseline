@@ -185,8 +185,9 @@ Item {
     onTextChanged: {
       try {
         const v = JSON.parse(text)
-        // Still the song a mix just handed over from: the new one's clock comes from the mix.
-        if (v.uid && root.now && v.uid !== root.now.uid && root.mixClockFor(root.now) >= 0) return root.handOverClock()
+        // Still the song before (the watcher reports it for a moment after a change):
+        // the new one's clock comes from the mix that brought it in, else starts at nothing.
+        if (v.uid && root.now && v.uid !== root.now.uid) return root.handOverClock()
         root.pos = v
         root.shownTime = v.time || 0
       } catch (error) {}
@@ -203,11 +204,15 @@ Item {
   }
   function handOverClock() {
     const t = mixClockFor(now)
-    if (t < 0) return
+    if (t < 0) {
+      // A song starting by itself: not the last one's time and full waveform until the watcher catches up.
+      if (pos.uid !== now.uid || pos.fresh !== true) { pos = { time: 0, length: lengthOf(now), playing: false, uid: now.uid, fresh: true, at: Date.now() / 1000 }; shownTime = 0 }
+      return
+    }
     pos = { time: t, length: lengthOf(now), playing: true, uid: now.uid, at: Date.now() / 1000 }
     shownTime = t
   }
-  onNowChanged: if (now && pos.uid && pos.uid !== now.uid) handOverClock()
+  onNowChanged: if (now && pos.uid !== now.uid) handOverClock()
   // Who's working: written by afterlight around each question. QML can't
   // check the pids, so anything older than a quarter of an hour is stale.
   Commons.WatchedFile {
@@ -2145,6 +2150,7 @@ Item {
                   id: mixRow
                   Layout.fillWidth: true
                   Layout.topMargin: 2
+                  Layout.preferredHeight: 20
                   spacing: 10
                   readonly property string style: root.mixLive && root.mixInfo.style ? root.mixKind(root.mixInfo.style)
                                                   : root.mixLive ? (root.nextStyle || "swap") : root.nextStyle
@@ -2220,13 +2226,95 @@ Item {
                   color: Commons.Color.warning
                   wrapMode: Text.Wrap
                 }
-                // ---- The decks.
+                // ---- The deck, as one lane (DeckWave): the song playing as a smooth
+                // half-wave above the line, the next one mirrored below it from where
+                // they'll mix, scrolling, the view tightening through a mix; under it, the
+                // sound live as bars.
+                Item {
+                  id: oneDeck
+                  Layout.fillWidth: true
+                  Layout.topMargin: 10
+                  readonly property bool held: !!root.zoomHeld && (root.zoomHeld.a.env || []).length > 1 && (root.zoomHeld.b.env || []).length > 1
+                  readonly property bool on: root.deck.mixView !== "stacked" && root.deck.mixView !== "split"
+                                             && ((!!root.now && (root.now.env || []).length > 1) || held)
+                  visible: on
+                  implicitHeight: 102
+                  property real zoom: root.mixClose && held ? 1 : 0
+                  // Through a mix (and while the view eases in and out of it) the lane is
+                  // drawn live; otherwise it's the scrolling strips, which cost nothing.
+                  readonly property bool live: held && (zoom > 0.001 || root.mixClose)
+                  // The mix as planned, or once it's lined up, as it will run.
+                  readonly property bool lined: root.mixTimed && !!root.now && root.mixInfo.from === root.now.uid
+                  readonly property real nextStart: !root.nextSong ? -1
+                      : lined ? root.bandStart + (root.mixInfo.enter || 0) - (root.mixInfo.entry || 0) / (root.mixInfo.rate || 1)
+                      : root.nextMixed && root.plannedStart >= 0 ? root.plannedStart
+                      : Math.max(1, root.pos.length || root.lengthOf(root.now)) - (root.deck.crossfade !== false ? 8 : 0)
+                  Behavior on zoom { NumberAnimation { duration: Style.duration(900); easing.type: Easing.OutCubic } }
+                  DeckVisualizer {
+                    // Under the wave, in a strip of its own: the sound, live.
+                    anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
+                    height: 32
+                    readonly property bool wanted: oneDeck.on && root.deck.playing
+                    visible: opacity > 0.01
+                    opacity: wanted ? 0.6 : 0
+                    Behavior on opacity { NumberAnimation { duration: Style.duration(400); easing.type: Easing.OutCubic } }
+                    active: wanted && root.seen && !!root.now && !root.stageOn
+                    playing: root.deck.playing
+                    live: !root.inSonos
+                    mic: root.deck.micViz === true
+                    amber: root.amber; teal: root.teal; ground: root.ground
+                  }
+                  WaveScroll {
+                    anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
+                    height: 64
+                    visible: !oneDeck.live
+                    env: root.now ? (root.now.env || []) : []
+                    len: Math.max(1, root.pos.length || root.lengthOf(root.now))
+                    time: root.shownTime
+                    playing: root.seen && !root.stageOn && root.deck.playing && root.pos.playing !== false
+                    litFrom: root.now && root.mixInfo.to === root.now.uid ? (root.mixInfo.entry || 0) : 0
+                    nextEnv: root.nextSong ? (root.nextSong.env || []) : []
+                    nextLen: Math.max(1, root.lengthOf(root.nextSong))
+                    nextStart: oneDeck.nextStart
+                    nextRate: oneDeck.lined ? (root.mixInfo.rate || 1) : 1
+                    bandFrom: root.nextSong && root.bandSeconds > 0 ? root.bandStart : -1
+                    bandSeconds: root.bandSeconds
+                    bandSwap: root.bandSwap
+                    outColor: root.amber; inColor: root.teal; ink: root.ink
+                  }
+                  DeckWave {
+                    anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
+                    height: 64
+                    visible: oneDeck.live
+                    env: root.now ? (root.now.env || []) : []
+                    len: Math.max(1, root.pos.length || root.lengthOf(root.now))
+                    time: root.shownTime
+                    playing: root.deck.playing && root.pos.playing !== false
+                    litFrom: root.now && root.mixInfo.to === root.now.uid ? (root.mixInfo.entry || 0) : 0
+                    nextEnv: root.nextSong ? (root.nextSong.env || []) : []
+                    nextLen: Math.max(1, root.lengthOf(root.nextSong))
+                    planStart: !root.nextSong ? -1 : root.nextMixed && root.plannedStart >= 0 ? root.plannedStart
+                               : len - (root.deck.crossfade !== false ? 8 : 0)
+                    planSeconds: !root.nextSong ? 0 : root.nextMixed && root.plannedStart >= 0 ? root.plannedSeconds
+                                 : (root.deck.crossfade !== false ? 8 : 0)
+                    planSwap: root.nextMixed && root.plannedStart >= 0 ? root.plannedSwap : 0
+                    mix: oneDeck.held ? root.zoomHeld.mix : null
+                    mixEnvA: oneDeck.held ? root.zoomHeld.a.env : []
+                    mixLenA: oneDeck.held ? Math.max(1, root.lengthOf(root.zoomHeld.a)) : 1
+                    mixEnvB: oneDeck.held ? root.zoomHeld.b.env : []
+                    mixLenB: oneDeck.held ? Math.max(1, root.lengthOf(root.zoomHeld.b)) : 1
+                    zoom: oneDeck.zoom
+                    outColor: root.amber; inColor: root.teal; ink: root.ink
+                  }
+                }
+                // ---- The decks, the other ways (a song with no loudness known, or
+                // the close-up set to Stacked or Split): two lanes.
                 Item {
                   id: decks
                   Layout.fillWidth: true
                   Layout.topMargin: 10
-                  visible: !!root.now
-                  implicitHeight: deckColumn.implicitHeight
+                  visible: !oneDeck.on
+                  implicitHeight: 102
                   // Seconds to the pixel on the song playing, and where its playhead is.
                   readonly property real len: Math.max(1, root.pos.length || 0)
                   readonly property real headX: width * Math.max(0, Math.min(1, root.shownTime / len))
@@ -2317,15 +2405,15 @@ Item {
                       readonly property var d: root.otherDeck
                       readonly property bool preview: !!d && !!d.preview
                       readonly property bool shown: !!d
-                      // Under a waveform the lane is always there (so nothing moves when the set empties).
-                      implicitHeight: shown || progressBox.waved ? 30 : 0
+                      // Always there, so nothing moves when the set empties or a song starts.
+                      implicitHeight: 30
                       clip: true
                       // The sound, live, in the lane's free stretch before the next song
                       // comes in (the whole lane when nothing's next): the waveform took
                       // the bars' place above, so they live here, quietly.
                       DeckVisualizer {
                         id: laneViz
-                        readonly property bool wanted: progressBox.waved && !root.mixClose && (!otherLane.d || otherLane.preview) && width >= 160
+                        readonly property bool wanted: decks.visible && progressBox.waved && root.deck.playing && !root.mixClose && (!otherLane.d || otherLane.preview) && width >= 160
                         x: 0
                         width: !otherLane.d || !otherWave.visible ? parent.width - (otherLane.d ? 40 : 0) : Math.max(0, otherWave.x - 16)
                         height: parent.height
@@ -2847,8 +2935,9 @@ Item {
                 Segmented {
                   tone: root.teal; ink: root.ink
                   dim: !root.mixing
-                  current: root.deck.mixView === "split" ? "split" : "stacked"
-                  model: [{ key: "stacked", label: strings.t("deck.mixViewStacked") }, { key: "split", label: strings.t("deck.mixViewSplit") }]
+                  current: root.deck.mixView === "split" || root.deck.mixView === "stacked" ? root.deck.mixView : "overlap"
+                  model: [{ key: "overlap", label: strings.t("deck.mixViewOverlap") }, { key: "stacked", label: strings.t("deck.mixViewStacked") },
+                          { key: "split", label: strings.t("deck.mixViewSplit") }]
                   onPicked: function(key) {
                     root.deck = Object.assign({}, root.deck, { mixView: key })
                     root.run(["deck", "mixes", "view", key])
@@ -4206,7 +4295,9 @@ Item {
             id: stageWords
             anchors.left: stageCoverShadow.right; anchors.leftMargin: 56
             anchors.right: parent.right
-            anchors.verticalCenter: parent.verticalCenter
+            // From the cover's top, each line in its own place: nothing slides up
+            // or down when a mix's line and close-up come and go.
+            anchors.top: parent.top; anchors.topMargin: Math.round(stageView.big * 0.05)
             spacing: 10
             // A new song arrives: its name slides in.
             property string uid: root.now ? root.now.uid : ""
@@ -4302,9 +4393,64 @@ Item {
               elide: Text.ElideRight
             }
             Item { implicitHeight: 14; visible: !!root.now }
+            // The song as on the Deck: one smooth lane, the next song waiting in it,
+            // the two overlapping close up through a mix.
+            Item {
+              id: stageWave
+              readonly property bool on: oneDeck.on && !!root.now
+              visible: on
+              Layout.fillWidth: true
+              Layout.preferredHeight: Math.round(Math.max(72, Math.min(140, stageView.height * 0.12)))
+              property real zoom: stageView.visible && root.mixClose && oneDeck.held ? 1 : 0
+              Behavior on zoom { NumberAnimation { duration: Style.duration(900); easing.type: Easing.OutCubic } }
+              readonly property bool live: oneDeck.held && (zoom > 0.001 || root.mixClose)
+              WaveScroll {
+                anchors.fill: parent
+                visible: !stageWave.live
+                env: root.now ? (root.now.env || []) : []
+                len: Math.max(1, root.pos.length || root.lengthOf(root.now))
+                time: root.shownTime
+                playing: stageView.visible && root.deck.playing && root.pos.playing !== false
+                litFrom: root.now && root.mixInfo.to === root.now.uid ? (root.mixInfo.entry || 0) : 0
+                nextEnv: root.nextSong ? (root.nextSong.env || []) : []
+                nextLen: Math.max(1, root.lengthOf(root.nextSong))
+                nextStart: oneDeck.nextStart
+                nextRate: oneDeck.lined ? (root.mixInfo.rate || 1) : 1
+                bandFrom: root.nextSong && root.bandSeconds > 0 ? root.bandStart : -1
+                bandSeconds: root.bandSeconds
+                bandSwap: root.bandSwap
+                wide: 75
+                outColor: root.amber; inColor: root.teal; ink: root.ink
+              }
+            DeckWave {
+              anchors.fill: parent
+              visible: stageWave.live
+              wide: 75
+              env: root.now ? (root.now.env || []) : []
+              len: Math.max(1, root.pos.length || root.lengthOf(root.now))
+              time: root.shownTime
+              playing: stageView.visible && root.deck.playing && root.pos.playing !== false
+              litFrom: root.now && root.mixInfo.to === root.now.uid ? (root.mixInfo.entry || 0) : 0
+              nextEnv: root.nextSong ? (root.nextSong.env || []) : []
+              nextLen: Math.max(1, root.lengthOf(root.nextSong))
+              planStart: !root.nextSong ? -1 : root.nextMixed && root.plannedStart >= 0 ? root.plannedStart
+                         : len - (root.deck.crossfade !== false ? 8 : 0)
+              planSeconds: !root.nextSong ? 0 : root.nextMixed && root.plannedStart >= 0 ? root.plannedSeconds
+                           : (root.deck.crossfade !== false ? 8 : 0)
+              planSwap: root.nextMixed && root.plannedStart >= 0 ? root.plannedSwap : 0
+              mix: oneDeck.held ? root.zoomHeld.mix : null
+              mixEnvA: oneDeck.held ? root.zoomHeld.a.env : []
+              mixLenA: oneDeck.held ? Math.max(1, root.lengthOf(root.zoomHeld.a)) : 1
+              mixEnvB: oneDeck.held ? root.zoomHeld.b.env : []
+              mixLenB: oneDeck.held ? Math.max(1, root.lengthOf(root.zoomHeld.b)) : 1
+              zoom: stageWave.zoom
+              span: 32
+              outColor: root.amber; inColor: root.teal; ink: root.ink
+            }
+            }
             Rectangle {
               id: stageBar
-              visible: !!root.now
+              visible: !!root.now && !stageWave.on
               Layout.fillWidth: true
               height: 4; radius: 2
               color: Util.alpha(root.ink, 0.12)
@@ -4347,8 +4493,12 @@ Item {
             // A mix under way, for the room: what's coming in, and the two songs
             // handing over, drawn, with where it is now.
             RowLayout {
-              visible: root.mixLive
-              Layout.topMargin: 18
+              // Its place is kept between mixes, so nothing under it moves.
+              visible: !!root.now
+              opacity: root.mixLive ? 1 : 0
+              Behavior on opacity { NumberAnimation { duration: Style.duration(400); easing.type: Easing.OutCubic } }
+              Layout.topMargin: 12
+              Layout.preferredHeight: Math.max(24, Math.min(34, stageView.width / 44))
               Layout.fillWidth: true
               spacing: 18
               Label {
@@ -4370,7 +4520,7 @@ Item {
               Layout.fillWidth: true
               Layout.topMargin: 10
               Layout.preferredHeight: topHeight + seamHeight + bottomHeight
-              readonly property bool wanted: stageView.visible && root.mixClose && !!root.zoomHeld && (root.zoomHeld.a.env || []).length > 1
+              readonly property bool wanted: stageView.visible && !stageWave.on && root.mixClose && !!root.zoomHeld && (root.zoomHeld.a.env || []).length > 1
               visible: opacity > 0.01
               opacity: wanted ? 1 : 0
               Behavior on opacity { NumberAnimation { duration: Style.duration(wanted ? 600 : 900); easing.type: Easing.OutCubic } }
