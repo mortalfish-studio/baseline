@@ -2080,6 +2080,26 @@ class MixTests(TempCase):
         cut = [{"uid": "c", "service": "beatport", "id": "7", "title": "T", "artist": "A", "from": "✦ music that grows from Movin' To The Sun (Extended"}]
         self.assertEqual(al.deck_save_draft(cut), "Draft · Movin' To The Sun")
 
+    def test_a_beatport_track_that_only_previews_is_known_and_left_out(self):
+        self.assertTrue(al.beatport_preview_only({"is_available_for_streaming": 0}))
+        self.assertFalse(al.beatport_preview_only({"is_available_for_streaming": 1}))
+        self.assertTrue(al.beatport_preview_only({"availability": {"tags": ["available_for_purchase", "preview_available"]}}))
+        self.assertFalse(al.beatport_preview_only({"availability": {"tags": ["available_for_streaming"]}}))
+        self.assertFalse(al.beatport_preview_only({}))                                # says nothing: taken to play
+        item = al.beatport_item({"track_id": 5, "track_name": "Frikitona", "mix_name": "Extended Mix", "is_available_for_streaming": 0,
+                                 "artists": [{"artist_name": "Andruss"}]})
+        self.assertTrue(item["preview"]); self.assertIn("preview only here", item["subtitle"])
+        found = [{"kind": "song", "title": "Frikitona (Extended Mix)", "subtitle": "Andruss • L", "id": "1", "preview": True},
+                 {"kind": "song", "title": "Frikitona (Original Mix)", "subtitle": "Andruss • L", "id": "2"}]
+        with mock.patch.object(al, "beatport_search_tracks", lambda q: found):
+            (idea, match), = al.find_songs("beatport", [{"t": "Frikitona", "a": "Andruss"}])
+        self.assertEqual(match["id"], "2")                                             # the one that plays, though it's the lesser version
+        song = {"uid": "p1", "service": "beatport", "id": "1", "title": "Frikitona", "artist": "A"}
+        al.deck_update(lambda d: d.update({"set": [song, {"uid": "p2", "service": "beatport", "id": "2", "title": "Next", "artist": "A"}]}))
+        with mock.patch.object(al, "toast", lambda *a, **k: None), mock.patch.object(al, "deck_after_edit", lambda: None):
+            al.deck_pass_over(song)
+        self.assertEqual([x["uid"] for x in al.deck_read()["set"]], ["p2"])
+
     def test_a_length_that_is_not_one_is_none(self):
         self.assertEqual(al.sane_length(429), 429)
         self.assertEqual(al.sane_length(9223372036854), 0)          # a browser's "not known yet"

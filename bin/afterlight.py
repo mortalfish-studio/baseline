@@ -4267,7 +4267,8 @@ def find_songs(service, ideas):
     def look(idea):
         try:
             results = [i for i in search(f"{idea['t']} {idea['a']}")
-                       if isinstance(i, dict) and i.get("kind") == "song" and isinstance(i.get("title"), str)]
+                       if isinstance(i, dict) and i.get("kind") == "song" and isinstance(i.get("title"), str)
+                       and not i.get("preview")]          # a track that only plays its preview here is no use in a set
         except (OSError, ValueError, KeyError, TypeError, AttributeError):     # one odd search doesn't sink a set
             return idea, None
         same = [i for i in results if song_key(i["title"]) == song_key(idea["t"])]
@@ -4384,6 +4385,8 @@ def deck_item(service, item):
         known = {k: item[k] for k in ("bpm", "length") if isinstance(item.get(k), (int, float)) and item[k] > 0}
         if camelot_ok(item.get("key")):
             known["key"] = item["key"]
+        if item.get("preview"):
+            known["preview"] = True
         if known:
             deck_details_note(song, **known)
     else:
@@ -5488,6 +5491,11 @@ def deck_mix_cue(a, b, live, idle, url_b, say, route=None, wanted=lambda: True, 
         media = mix_press_play(idle, b.get("length") or 0, why=why) if loaded.get("ok") else None
     if not media:
         say("couldn't start the song on deck", idle, why)
+        wrong = why.get("wrong") or []
+        if len(wrong) >= 2 and max(wrong) <= 150 and (b.get("length") or 0) > 180:
+            # Only ever its two-minute preview: Beatport doesn't stream it here.
+            deck_details_note(b, preview=True)
+            say("only a preview plays here: it'll be passed over", b.get("title"))
         return None
     mix_op(idle, {"type": "cue", "time": 0, "rate": 1}, timeout=10)
     mix_op(idle, {"type": "play"})
@@ -5663,6 +5671,9 @@ def deck_mix_due(deck, status):
     if not (deck.get("mixes", True) and coming and now.get("service") == "beatport" == coming.get("service")):
         return False
     if deck_queue_room(deck) or (deck.get("sleep") or {}).get("song") or (deck.get("mixNow") or {}).get("from") == now["uid"]:
+        return False
+    if deck_details_read().get(deck_song_key(coming), {}).get("preview"):
+        deck_pass_over(coming)          # known to play only its preview: out, and the song after it is looked at next time round
         return False
     length = status.get("length", 0)
     left = length - status.get("time", 0)
@@ -5880,6 +5891,17 @@ def mix_log(*parts):
         pass
 
 
+def deck_pass_over(song):
+    """A song that can't be played in full here (Beatport only gives its
+    preview) is taken out of what's to come, and said so; the set carries
+    on with the song after it."""
+    def drop(d):
+        d["set"] = [x for x in d["set"] if x["uid"] != song["uid"]]
+    deck_update(drop)
+    deck_after_edit()
+    toast("Passed over: only a preview plays here", f"{song.get('title', '')} · Beatport doesn't stream it in this country", glyph="󰒭")
+
+
 def deck_mix_run():
     """deck mixes go: mix the playing song into the next, then move the set
     along. Run by the watcher, in the background."""
@@ -5904,6 +5926,10 @@ def deck_mix_run():
                     soon=bool(now.get("soon")))
     mix_log("mix", a.get("title"), "→", b.get("title"), plan and {k: v for k, v in plan.items() if k != "lanes"})
     if not plan:
+        if deck_details_read().get(deck_song_key(b), {}).get("preview"):
+            deck_pass_over(b)
+            deck_update(lambda d: d.update(mixNow=None) if (d.get("mixNow") or {}).get("from") == a["uid"] else None)
+            return
         if now.get("soon"):
             # Mix now couldn't: the usual mix near the end can still have a go.
             deck_update(lambda d: d.update(mixNow=None) if (d.get("mixNow") or {}).get("from") == a["uid"] else None)
@@ -6339,6 +6365,18 @@ def beatport_image(release, size=300):
     return uri if uri.startswith("https://") else ""
 
 
+def beatport_preview_only(t):
+    """Beatport won't stream this track here (a label's choice for a
+    country: "Streaming territory restricted in GB"), so its page plays only
+    a two-minute preview: no good in a set, and it can't be mixed. Search
+    results say so with a flag, a track's page with its availability tags;
+    a track that says nothing is taken to play."""
+    if "is_available_for_streaming" in t:
+        return not t["is_available_for_streaming"]
+    tags = (t.get("availability") or {}).get("tags")
+    return isinstance(tags, list) and "available_for_streaming" not in tags
+
+
 def beatport_item(t):
     """A Beatport track (from search or its page) as a Deck search result."""
     name = clean_text(str(t.get("track_name") or t.get("name") or ""), 100)
@@ -6347,8 +6385,10 @@ def beatport_item(t):
     label = clean_text(str((t.get("label") or {}).get("label_name") or (t.get("label") or {}).get("name") or ""), 60)
     length = t.get("length") or t.get("track_length_ms") or t.get("length_ms") or 0
     key = str(t.get("key_camelot") or "") or camelot(t.get("key_name") or t.get("key") or "")
+    preview = beatport_preview_only(t)
     return {"kind": "song", "id": str(t.get("track_id") or t.get("id") or ""), "title": f"{name} ({mix})" if mix else name,
-            "subtitle": f"{artists} • {label}" if label else artists, "thumb": beatport_image(t.get("release") or {}),
+            "subtitle": (f"{artists} • {label}" if label else artists) + (" • preview only here" if preview else ""),
+            **({"preview": True} if preview else {}), "thumb": beatport_image(t.get("release") or {}),
             "slug": re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:80],
             "bpm": round(t["bpm"]) if isinstance(t.get("bpm"), (int, float)) else 0, "key": key,
             "length": round(length / 1000) if isinstance(length, int) and length > 1000 else 0}
@@ -6828,6 +6868,8 @@ def deck_details_fill():
             key = had.get("key") or song.get("key") or str(track.get("key_camelot") or "") \
                 or camelot(track.get("key_name") or track.get("key") or "")
             known = {k: v for k, v in (("length", sane_length(length)), ("bpm", bpm), ("key", key)) if v and not had.get(k)}
+            if track and beatport_preview_only(track):
+                known["preview"] = True
             deck_details_note(song, **({"art": art} if art and not song.get("thumb") else {}), wave=wave, **known,
                               **deck_song_shape(wave, length, bpm))
         # Covers: anything else without one gets Apple's, by title and artist.
