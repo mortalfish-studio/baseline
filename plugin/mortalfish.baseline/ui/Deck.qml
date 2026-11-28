@@ -819,6 +819,7 @@ Item {
   readonly property int bpmColumn: 48
   readonly property int timeColumn: 66
   readonly property int actionsColumn: 84
+  readonly property int titleColumn: 460
   function serviceGlyph(service) {
     return service === "applemusic" ? "" : service === "ytmusic" ? "󰗃" : service === "beatport" ? "󰎆" : "󰝚"
   }
@@ -2498,62 +2499,82 @@ Item {
                     opacity: 0.55 * deckColumn.opacity
                   }
                 }
-                Flow {
-                  Layout.topMargin: 4
+                // ---- Playing: back, play, next as plain round keys (play the one filled
+                // one); then, quietly, what you can do next and how it plays on; the
+                // volume at the end. No boxes, no capitals: the row is read at a glance.
+                RowLayout {
+                  Layout.topMargin: 2
                   Layout.fillWidth: true
-                  spacing: 8
-                  ActionButton { icon: "󰒮"; tone: root.teal; enabled: !!root.now; onClicked: root.run(["deck", "previous"]) }
-                  ActionButton {
-                    icon: root.deck.playing ? "󰏤" : "󰐊"
-                    text: root.deck.playing ? strings.t("deck.pause") : strings.t("deck.play")
-                    enabled: !!root.now || (root.deck.set || []).length > 0
-                    onClicked: root.playPause()
+                  spacing: 6
+                  RoundButton { size: 34; glyph: "󰒮"; glyphSize: 17; tip: strings.t("deck.previous"); enabled: !!root.now
+                                opacity: enabled ? 1 : 0.35; onClicked: root.run(["deck", "previous"]) }
+                  Rectangle {
+                    id: playKey
+                    readonly property bool can: !!root.now || (root.deck.set || []).length > 0
+                    implicitWidth: 42; implicitHeight: 42; radius: 21
+                    color: Util.alpha(root.amber, playHover.hovered && can ? 0.36 : 0.22)
+                    border.width: 1
+                    border.color: Util.alpha(root.amber, can ? 0.8 : 0.3)
+                    opacity: can ? 1 : 0.5
+                    Behavior on color { ColorAnimation { duration: Style.duration(140) } }
+                    Label {
+                      anchors.centerIn: parent
+                      text: root.deck.playing ? "󰏤" : "󰐊"
+                      font.family: "Iosevka Nerd Font Propo"; font.pixelSize: 20
+                      color: root.amber
+                    }
+                    HoverHandler { id: playHover; cursorShape: playKey.can ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                   onHoveredChanged: root.hint(playKey, root.deck.playing ? strings.t("deck.pause") : strings.t("deck.play"), hovered) }
+                    TapHandler { enabled: playKey.can; onTapped: { root.hint(playKey, "", false); root.playPause() } }
                   }
-                  ActionButton { icon: "󰒭"; text: strings.t("deck.next"); tone: root.teal; enabled: (root.deck.set || []).length > 0; onClicked: root.skip() }
+                  RoundButton { size: 34; glyph: "󰒭"; glyphSize: 17; tip: strings.t("deck.next"); enabled: (root.deck.set || []).length > 0
+                                opacity: enabled ? 1 : 0.35; onClicked: root.skip() }
                   // Mix now: into the next song at the next phrase, like a DJ would.
-                  ActionButton {
+                  // Kept in place (dimmed while a mix runs), so nothing beside it shifts.
+                  HeadLink {
                     id: mixNowButton
-                    // Kept in place (dimmed while a mix runs), so the buttons beside it never shift.
+                    Layout.leftMargin: 14
                     visible: root.nextMixed || root.mixLive
                     enabled: !!root.deck.mixReady && !root.mixLive
-                    icon: "󰘭"; text: strings.t("deck.mixNowButton")
-                    onClicked: { root.deck = Object.assign({}, root.deck, { mixReady: false }); root.run(["deck", "mixes", "now"]) }
-                    HoverHandler {
-                      onHoveredChanged: root.hint(mixNowButton, strings.t("deck.mixNowTip").arg(
-                        (root.deck.set || []).length ? root.titleParts(root.deck.set[0].title).main : ""), hovered)
-                    }
+                    dim: !enabled
+                    size: Style.font.caption + 1
+                    glyph: "󰘭"; text: strings.t("deck.mixNowButton")
+                    tip: strings.t("deck.mixNowTip").arg((root.deck.set || []).length ? root.titleParts(root.deck.set[0].title).main : "")
+                    onTapped: { root.deck = Object.assign({}, root.deck, { mixReady: false }); root.run(["deck", "mixes", "now"]) }
                   }
-                  // Playing above; how it plays on, below.
-                  Rectangle { width: 1; height: 30; color: Util.alpha(root.ink, 0.18) }
-                  // Auto-DJ: with three songs left, the agent adds more that carry the night on.
-                  ActionButton {
-                    icon: "∞"
+                  Item { Layout.fillWidth: true }
+                  // How it plays on: Auto-DJ, Sleep, and how songs go into each other. Lit when on or open.
+                  HeadLink {
+                    size: Style.font.caption + 1
+                    glyph: "∞"
                     text: root.djBusy ? strings.t("deck.autodjWorking") : strings.t("deck.autodj")
-                    tone: root.deck.autodj ? root.amber : root.teal
-                    onClicked: { root.autodjOpen = !root.autodjOpen; root.shapeOpen = false; root.mixOpen = false; root.saving = false; root.filterOpen = false }
+                    on: !!root.deck.autodj || root.autodjOpen
+                    onTapped: { root.autodjOpen = !root.autodjOpen; root.shapeOpen = false; root.mixOpen = false; root.saving = false; root.filterOpen = false }
                   }
-                  // Sleep: off, 15, 30, 60 minutes, the end of this song.
-                  ActionButton {
-                    icon: "󰒲"
+                  HeadLink {
+                    Layout.leftMargin: 12
+                    size: Style.font.caption + 1
+                    glyph: "󰒲"
                     text: !root.sleep ? strings.t("deck.sleep") : root.sleep.song ? strings.t("deck.sleepSong") : strings.t("deck.sleepIn").arg(root.sleepMinutes)
-                    tone: root.sleep ? root.amber : root.teal
-                    onClicked: root.nextSleep()
+                    on: !!root.sleep
+                    onTapped: root.nextSleep()
                   }
-                  // Mix: how one song goes into the next (a DJ mix between Beatport
-                  // songs, soft fades or cuts on the laptop, Sonos's crossfade).
-                  ActionButton {
+                  HeadLink {
                     id: mixButton
-                    icon: root.mixButtonGlyph
+                    Layout.leftMargin: 12
+                    size: Style.font.caption + 1
+                    glyph: root.mixButtonGlyph
                     text: root.mixButtonText
-                    tone: root.mixOpen ? root.amber : root.teal
-                    onClicked: { root.mixOpen = !root.mixOpen; root.autodjOpen = false; root.shapeOpen = false; root.saving = false; root.filterOpen = false }
+                    on: root.mixOpen
+                    onTapped: { root.mixOpen = !root.mixOpen; root.autodjOpen = false; root.shapeOpen = false; root.saving = false; root.filterOpen = false }
                   }
                   // The volume where the Deck plays: the Sonos room, or the
                   // laptop's speaker or headphones. Centred on the buttons.
                   Item {
                     visible: root.hereVolume !== null
-                    width: volRow.implicitWidth + 12
-                    height: mixButton.implicitHeight
+                    Layout.leftMargin: 6
+                    implicitWidth: volRow.implicitWidth + 12
+                    implicitHeight: 30
                     Row {
                       x: 12
                       id: volRow
@@ -2563,7 +2584,7 @@ Item {
                       ThemedSlider {
                         id: roomVol
                         anchors.verticalCenter: parent.verticalCenter
-                        width: 170
+                        width: 130
                         label: ""; valueText: ""
                         value: root.hereVolume || 0
                         minimum: 0; maximum: 100; step: 2
@@ -2635,13 +2656,15 @@ Item {
                 tip: strings.t("deck.smoothItTip")
                 onTapped: root.run(["deck", "shape", "bumps"])
               }
+              // Then the small ones, as signs alone (each says what it is on hover).
+              Rectangle { visible: root.selectedUids.length === 0; implicitWidth: 1; implicitHeight: 12; color: Util.alpha(root.ink, 0.16) }
               HeadLink {
                 visible: root.selectedUids.length === 0 && (root.deck.undo || 0) > 0 && !root.locked
-                glyph: "󰕌"; text: strings.t("deck.undo"); onTapped: root.run(["deck", "undo"])
+                glyph: "󰕌"; tip: strings.t("deck.undo"); onTapped: root.run(["deck", "undo"])
               }
               HeadLink {
                 visible: root.selectedUids.length === 0 && (root.deck.set || []).length > 0
-                glyph: "󰆓"; text: strings.t("deck.save")
+                glyph: "󰆓"; tip: strings.t("deck.save")
                 onTapped: { root.saving = true; root.filterOpen = false }
               }
               HeadLink {
@@ -3411,7 +3434,9 @@ Item {
                     readonly property int bars: live && root.mixInfo.bars ? root.mixInfo.bars : (slot.joint ? slot.joint.bars : 0)
                     readonly property color tone: root.mixTone(style)
                     // Centred over the key and tempo columns.
-                    readonly property real middle: width - 6 - root.actionsColumn - 12 - root.timeColumn - 12 - (root.keyColumn + 12 + root.bpmColumn) / 2
+                    // (The row: margin 6, number 22, cover 42, the title, then key and tempo, 12 between each.)
+                    readonly property real titleWide: Math.max(60, Math.min(root.titleColumn, width - 12 - 22 - 42 - root.keyColumn - root.bpmColumn - root.timeColumn - root.actionsColumn - 7 * 12))
+                    readonly property real middle: 6 + 22 + 12 + 42 + 12 + titleWide + 12 + (root.keyColumn + 12 + root.bpmColumn) / 2
                     Rectangle {
                       anchors.verticalCenter: parent.verticalCenter
                       x: 40; width: Math.max(0, pill.x - 8 - 40); height: 1
@@ -3513,6 +3538,9 @@ Item {
                       // short, so the columns after them never move.
                       ColumnLayout {
                         Layout.fillWidth: true
+                        // No wider than a long name needs, so its key, tempo and time sit
+                        // beside it, not across the window.
+                        Layout.maximumWidth: root.titleColumn
                         spacing: 2
                         Label { Layout.fillWidth: true; text: slot.title; font.bold: true; elide: Text.ElideRight }
                         Label {
@@ -3574,6 +3602,7 @@ Item {
                         color: root.teal
                         opacity: 0.75
                       }
+                      Item { Layout.fillWidth: true }
                       // Play, pin, remove: there on hover (a pin stays lit), their room kept.
                       Row {
                         Layout.preferredWidth: root.actionsColumn
@@ -3798,6 +3827,9 @@ Item {
             Minimap {
               Layout.preferredWidth: 36
               Layout.fillHeight: true
+              // A map of the set is for a set longer than the window: a few songs are all in view.
+              opacity: (root.deck.set || []).length > 8 ? 1 : 0
+              Behavior on opacity { NumberAnimation { duration: Style.duration(200); easing.type: Easing.OutCubic } }
             }
             }
           }
@@ -3825,7 +3857,7 @@ Item {
           Item {
             id: strip
             Layout.fillWidth: true
-            implicitHeight: 96
+            implicitHeight: 82
             readonly property int count: 1 + root.partyRooms.length + root.otherRooms.length
             readonly property real tileWidth: Math.max(100, Math.min(176,
               (width - 8 * (count - 1) - (root.inSonos ? 20 + 14 * Math.max(0, root.partyRooms.length - 1) : 0)) / Math.max(1, count)))
@@ -3851,7 +3883,7 @@ Item {
                 visible: root.inSonos
                 Layout.alignment: Qt.AlignBottom
                 implicitWidth: Math.max(party.implicitWidth + 20, legend.implicitWidth + 44)
-                implicitHeight: 96
+                implicitHeight: 82
                 radius: Style.cornerRadius > 0 ? 10 : 0
                 readonly property bool wanted: capsuleDrop.containsDrag && root.dragFrom === "room"
                 color: capsuleDrop.containsDrag ? Util.alpha(root.teal, 0.08) : Util.alpha(root.amber, 0.04)
@@ -3886,7 +3918,7 @@ Item {
                   visible: root.partyRooms.length > 1
                   x: 10 + strip.tileWidth / 2
                   width: Math.max(0, party.implicitWidth - strip.tileWidth)
-                  y: party.y + 35
+                  y: party.y + 28
                   height: 2
                   Rectangle {
                     anchors.fill: parent
@@ -5005,7 +5037,7 @@ Item {
               readonly property bool counting: root.deck.playing && root.songLeft >= 0 && root.songLeft <= 30
               text: counting ? strings.t("deck.nextIn").arg(Math.floor(root.songLeft / 60) + ":" + String(Math.floor(root.songLeft % 60)).padStart(2, "0")).toUpperCase()
                              : strings.t("deck.upNext").toUpperCase()
-              font.pixelSize: Style.font.caption; font.letterSpacing: 4
+              font.pixelSize: Math.max(Style.font.caption, Math.min(16, stageView.width / 95)); font.letterSpacing: 4
               color: counting ? root.amber : root.teal
             }
             // Where Auto-DJ is taking the night.
@@ -5023,7 +5055,9 @@ Item {
               required property var modelData
               required property int index
               spacing: 12
-              Layout.maximumWidth: 320
+              // Sized for the room: read from across it, not from the laptop.
+              readonly property real big: Math.max(15, Math.min(22, stageView.width / 68))
+              Layout.maximumWidth: Math.max(320, stageView.width * 0.27)
               // The song changed: the line moves along, one after another.
               transform: Translate { id: comeShift }
               Connections { target: stageView; function onNowUidChanged() { if (stageView.visible) comeIn.restart() } }
@@ -5037,13 +5071,13 @@ Item {
                   NumberAnimation { target: coming; property: "opacity"; to: 1; duration: Style.duration(400); easing.type: Easing.OutCubic }
                 }
               }
-              Cover { url: coming.modelData.thumb || ""; size: 64 }
+              Cover { url: coming.modelData.thumb || ""; size: Math.round(coming.big * 3.6) }
               ColumnLayout {
                 spacing: 2
                 Layout.fillWidth: true
-                Label { Layout.fillWidth: true; text: root.titleParts(coming.modelData.title).main; font.bold: true; elide: Text.ElideRight }
-                Label { Layout.fillWidth: true; text: coming.modelData.artist; opacity: 0.6; font.pixelSize: Style.font.caption; elide: Text.ElideRight }
-                Label { text: root.clockAt(root.startsAt[coming.index] || 0); color: root.teal; font.pixelSize: Style.font.caption }
+                Label { Layout.fillWidth: true; text: root.titleParts(coming.modelData.title).main; font.bold: true; font.pixelSize: coming.big; elide: Text.ElideRight }
+                Label { Layout.fillWidth: true; text: coming.modelData.artist; opacity: 0.65; font.pixelSize: coming.big * 0.75; elide: Text.ElideRight }
+                Label { text: root.clockAt(root.startsAt[coming.index] || 0); color: root.teal; font.pixelSize: coming.big * 0.75 }
               }
             }
           }
@@ -5890,7 +5924,7 @@ Item {
     readonly property real shownVolume: holding ? heldVolume : (volume === null || volume === undefined ? 0 : volume)
     readonly property bool lifted: root.dragging && root.dragFrom === "room" && root.dragUid === roomId
     implicitWidth: root.tileWidth
-    implicitHeight: 72
+    implicitHeight: 58
     radius: Style.cornerRadius > 0 ? 7 : 0
     // Solid (the tint laid over the ground), so the line between rooms passes behind.
     color: Qt.tint(root.ground, tileDrop.containsDrag ? Util.alpha(root.teal, 0.18) : here ? Util.alpha(root.amber, 0.12)
@@ -5904,9 +5938,10 @@ Item {
 
     ColumnLayout {
       anchors.fill: parent
-      anchors.margins: 8
-      anchors.bottomMargin: 6
-      spacing: 2
+      anchors.margins: 7
+      anchors.topMargin: 5
+      anchors.bottomMargin: 3
+      spacing: 0
       RowLayout {
         Layout.fillWidth: true
         spacing: 6
@@ -6066,6 +6101,8 @@ Item {
     property string glyph: ""
     property string text: ""
     property bool on: false
+    property bool dim: false              // there, but not to be used just now
+    property real size: Style.font.caption
     property string tip: ""
     signal tapped()
     implicitWidth: hlRow.implicitWidth
@@ -6073,10 +6110,18 @@ Item {
     Row {
       id: hlRow
       spacing: 6
-      Label { text: hl.glyph; font.family: "Iosevka Nerd Font Propo"; font.pixelSize: Style.font.caption; color: hl.on ? root.amber : root.ink }
-      Label { visible: hl.text !== ""; text: hl.text; font.pixelSize: Style.font.caption; color: hl.on ? root.amber : root.ink }
+      Label { text: hl.glyph; font.family: "Iosevka Nerd Font Propo"; font.pixelSize: hl.size; color: hl.on ? root.amber : root.teal }
+      Label { visible: hl.text !== ""; text: hl.text; font.pixelSize: hl.size; color: hl.on ? root.amber : root.ink }
     }
-    opacity: hlHover.hovered || hl.on ? 1 : 0.55
+    // Readable at rest (these are the set's tools, not footnotes), full on hover.
+    opacity: hl.dim ? 0.3 : hlHover.hovered || hl.on ? 1 : 0.8
+    Rectangle {
+      anchors.fill: parent; anchors.margins: -5
+      radius: Style.cornerRadius > 0 ? 4 : 0
+      color: Util.alpha(root.ink, hlHover.hovered ? 0.08 : 0)
+      Behavior on color { ColorAnimation { duration: Style.duration(120) } }
+      z: -1
+    }
     HoverHandler { id: hlHover; cursorShape: Qt.PointingHandCursor; onHoveredChanged: root.hint(hl, hl.tip, hovered) }
     TapHandler { onTapped: { root.hint(hl, "", false); hl.tapped() } }
   }
@@ -6189,14 +6234,17 @@ Item {
     property string glyph: ""
     property string tip: ""
     property bool on: false
+    property real size: 28
+    property real glyphSize: 0
     signal clicked()
-    implicitWidth: 28
-    implicitHeight: 28
-    radius: 14
+    implicitWidth: size
+    implicitHeight: size
+    radius: size / 2
     color: rbHover.hovered ? Util.alpha(root.ink, 0.08) : "transparent"
     Label {
       anchors.centerIn: parent
       text: rb.glyph
+      font.pixelSize: rb.glyphSize > 0 ? rb.glyphSize : Style.font.body
       font.family: "Iosevka Nerd Font Propo"
       color: rb.on ? root.amber : root.ink
       opacity: rbHover.hovered || rb.on ? 1 : 0.6

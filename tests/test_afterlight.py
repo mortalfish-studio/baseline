@@ -1918,8 +1918,8 @@ class MixTests(TempCase):
         self.assertGreaterEqual(soon["start"], 61.0)
         self.assertLess(soon["start"], 61.0 + 8 * 4 * 0.48 + 0.01)
         self.assertAlmostEqual((soon["start"] - 0.1) / (8 * 4 * 0.48) % 1, 0, places=6)
-        # Too late for "now" to be any sooner: the usual place.
-        self.assertEqual(al.mix_plan(a, b, 360, 0.1, 0.0, 0.48, 0.48, soonest=355)["start"], late["start"])
+        # Too late for any mix to fit before the end (and the usual place has gone by): none.
+        self.assertIsNone(al.mix_plan(a, b, 360, 0.1, 0.0, 0.48, 0.48, soonest=355))
 
     def test_mix_takes_over_on_the_outro_and_lands_the_drop(self):
         bar, eight = 4 * 0.48, 8 * 4 * 0.48
@@ -1954,6 +1954,16 @@ class MixTests(TempCase):
         self.assertEqual(shape["turns"], [245.8])                                  # the breakdown
         self.assertEqual(al.song_shape([0.6] * cols, length, 125), {"outro": None, "lift": None, "turns": []})
         self.assertEqual(al.song_shape(None, length, 125), {"outro": None, "lift": None, "turns": []})
+
+    def test_mix_soon_shortens_when_a_long_mix_no_longer_fits(self):
+        a = {"bpm": 125, "length": 305}
+        b = {"bpm": 125, "length": 400}
+        plan = al.mix_plan(a, b, 305, 0.0, 0.0, 0.48, 0.48, style="swap", bars=0, soonest=270)
+        self.assertIsNotNone(plan)
+        self.assertGreaterEqual(plan["start"], 270)                       # from then on, not a place gone by
+        self.assertLess(plan["bars"], 32)                                 # shorter, to fit before the end
+        self.assertLessEqual(plan["start"] + plan["seconds"], 305)
+        self.assertIsNone(al.mix_plan(a, b, 305, 0.0, 0.0, 0.48, 0.48, style="swap", bars=0, soonest=300))   # no room at all
 
     def test_mix_points_vary_but_hold_for_a_song(self):
         shape = {"outro": 368.6, "lift": 61.4, "turns": [250.0, 300.0]}

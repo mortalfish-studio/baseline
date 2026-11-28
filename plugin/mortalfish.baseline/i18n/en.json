@@ -520,6 +520,7 @@
   "deck.empty": "Nothing playing",
   "deck.emptyHint": "Add songs, or build a set, then press play",
   "deck.pause": "Pause",
+  "deck.previous": "Back",
   "deck.play": "Play",
   "deck.next": "Next",
   "deck.shuffle": "Shuffle",

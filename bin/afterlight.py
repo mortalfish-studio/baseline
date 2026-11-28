@@ -5242,8 +5242,18 @@ def mix_plan(a, b, length_a, offset_a, offset_b, beat_a=None, beat_b=None, style
     if not picked:
         return None
     if soonest is not None:
+        # The first phrase from then; a shorter mix if a long one no longer
+        # fits before the end (unless the length was asked for). With no room
+        # even for that, the usual place if it's still to come, else no mix.
         early = offset_a + math.ceil((soonest - offset_a) / eight) * eight
-        picked[5] = early if early <= picked[6] else picked[5]
+        for n in [first] + ([m for m in (16, 8) if m < first] if bars not in MIX_LENGTHS[1:] else []):
+            option = fit(n)
+            if option and early <= option[6]:
+                picked = option[:5] + [early, option[6]]
+                break
+        else:
+            if picked[5] < soonest:
+                return None
     elif a.get("out"):
         # The takeover on the point picked in the old song, on its phrase;
         # a shorter mix if a long one would run past the end from there
@@ -5480,14 +5490,32 @@ def deck_mix_cue(a, b, live, idle, url_b, say, route=None, wanted=lambda: True, 
     if not plan:
         say("too short to mix out of", length_a)
         return None
-    cued = mix_op(idle, {"type": "cue", "time": plan["entry"], "rate": plan["rate"]}, timeout=10)
-    look_a = mix_op(live, {"type": "look"})
-    if not look_a.get("ok") or look_a.get("paused"):
-        say("the playing song stopped", look_a)
+    def cue(plan):
+        cued = mix_op(idle, {"type": "cue", "time": plan["entry"], "rate": plan["rate"]}, timeout=10)
+        look = mix_op(live, {"type": "look"})
+        if not look.get("ok") or look.get("paused"):
+            say("the playing song stopped", look)
+            return None, None, 0
+        start = look["wall"] + (plan["start"] - look["time"]) * 1000
+        lead = (start - time.time() * 1000) / 1000
+        say("plan", {k: v for k, v in plan.items() if k != "lanes"}, "starts in", round(lead, 1), "cued", cued)
+        return look, start, lead
+    look_a, start_ms, lead = cue(plan)
+    if look_a and lead < 5 and wanted():
+        # The place it was going to mix has gone by (the listening took too long,
+        # or the song was already past it): mix at the next phrase instead of
+        # not at all, shorter if that's what fits.
+        say("too late for that place: the next phrase instead", round(lead, 1))
+        plan = mix_plan(a, b, length_a, heard(grid_a, "offset") or 0, heard(grid_b, "offset") or 0,
+                        heard(grid_a, "period"), heard(grid_b, "period"),
+                        style=style if chosen or (clear(grid_a) and clear(grid_b)) else "cut", bars=0,
+                        soonest=(look_a.get("time") or 0) + 10, notbefore=(look_a.get("time") or 0) + 10)
+        if not plan:
+            say("too short to mix out of", length_a)
+            return None
+        look_a, start_ms, lead = cue(plan)
+    if not look_a:
         return None
-    start_ms = look_a["wall"] + (plan["start"] - look_a["time"]) * 1000
-    lead = (start_ms - time.time() * 1000) / 1000
-    say("plan", {k: v for k, v in plan.items() if k != "lanes"}, "starts in", round(lead, 1), "cued", cued)
     if lead < 5 or not wanted():
         say("too late to start" if lead < 5 else "not wanted any more", round(lead, 1))
         return None
