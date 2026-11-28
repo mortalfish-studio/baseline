@@ -72,7 +72,7 @@ const AM_PLAYLIST = /^(pl\.[A-Za-z0-9.-]{1,80}|p\.[A-Za-z0-9]{1,40})$/;
 async function appleMusic(op, tab) {
   tab = tab || await appleMusicTab();
   if (!tab) return { ok: false, error: "no Apple Music tab" };
-  const actions = ["now", "queue", "play", "pause", "toggle", "next", "previous", "seek", "playlists", "tracks", "volume", "export", "unplaylist"];
+  const actions = ["now", "queue", "play", "pause", "toggle", "next", "previous", "seek", "playlists", "tracks", "volume", "export", "unplaylist", "prime"];
   if (!op || !actions.includes(op.action)) return { ok: false };
   const clean = { action: op.action };
   if (op.action === "queue") {
@@ -89,6 +89,10 @@ async function appleMusic(op, tab) {
       if (!AM_ID.test(String(op.start))) return { ok: false };
       clean.start = String(op.start);
     }
+  }
+  if (op.action === "prime") {
+    if (!AM_ID.test(String(op.id))) return { ok: false };
+    clean.id = String(op.id);
   }
   if (op.action === "playlists") {
     clean.term = String(op.term || "").slice(0, 100);
@@ -231,6 +235,14 @@ async function appleMusic(op, tab) {
         const items = (kit.queue && kit.queue.items) || [];
         const at = op.start ? items.findIndex((i) => String(i.id) === op.start) : -1;
         if (at > 0) await kit.changeToMediaAtIndex(at); else await kit.play();
+        return state();
+      }
+      if (op.action === "prime") {
+        // The song after this one, put next in the player's own queue ahead of
+        // time: the player has it loaded when its turn comes, so the change is
+        // a skip (or the player running on), not a fresh load with a gap.
+        if (!kit.isAuthorized) return { ok: false, error: "signed out" };
+        await kit.playNext({ song: op.id });
         return state();
       }
       if (op.action === "play" || (op.action === "toggle" && !kit.isPlaying)) await kit.play();

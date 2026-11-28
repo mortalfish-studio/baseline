@@ -4329,7 +4329,7 @@ DECK_UNDO = STATE.parent / "deck-undo.json"           # the set before each of t
 DECK_SETS = STATE.parent / "deck-sets.json"           # sets you saved
 DECK_EMPTY = {"now": None, "set": [], "played": [], "pinned": [], "where": {"kind": "laptop"}, "playing": False,
               "paused": False, "sleep": None, "crossfade": True, "mixes": True, "mixStyle": None, "mixBars": 0, "mixView": "overlap", "mixPicks": {},
-              "mixNow": None, "mixDeck": None,
+              "mixNow": None, "mixDeck": None, "primed": None,
               "autodj": False, "autodjAt": 0, "handoff": "",
               "pushed": [], "pushedFrom": 1, "expect": None, "was": None, "updated": 0,
               "lock": False, "requests": [], "guests": None, "requestsAuto": False, "votes": {}, "lastCall": 0,
@@ -4995,6 +4995,17 @@ def deck_play_laptop(song, start_at=0):
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         return
     if song["service"] == "applemusic":
+        # Put next in Apple's player ahead of time (deck_prime_next): it's loaded,
+        # so a skip brings it in without the second or two a fresh load takes;
+        # or the player has already run on into it by itself.
+        if not start_at and (deck_read().get("primed") or {}).get("id") == str(song.get("id")):
+            here = am_bridge({"action": "now"}, timeout=4) or {}
+            if str((here.get("item") or {}).get("id")) != str(song["id"]):
+                here = am_bridge({"action": "next"}, timeout=6) or {}
+            if here.get("ok") and str((here.get("item") or {}).get("id")) == str(song["id"]):
+                if not here.get("playing"):
+                    am_bridge({"action": "play"}, timeout=4)
+                return
         reply, give_up, refused = None, time.time() + 25, 0
         for attempt in range(30):
             reply = am_bridge({"action": "queue", "kind": "song", "id": song["id"]}, timeout=12)
@@ -6355,11 +6366,18 @@ def deck_tick(last):
     def same(d):
         return d.get("playing") and (d.get("now") or {}).get("uid") == song["uid"] \
             and (d.get("expect") or {}).get("since") == started
+    left = status.get("length", 0) - status.get("time", 0)
+    deck_prime_next(deck, song, status, left)
     # Nearly over, with more to come: crossfade (fade it out, the next one
     # coming in under it), unless it's set to go straight on.
-    left = status.get("length", 0) - status.get("time", 0)
+    # (Not when the player has the next song in hand already, deck_prime_next: it
+    # runs on into it by itself with no gap at all, which no fade-and-skip can
+    # match in one player, and the Deck follows.)
+    handed = deck_read().get("primed") or {}
+    runs_on = handed.get("after") == song["uid"] and bool(handed.get("id")) and bool(deck["set"]) \
+        and str(deck["set"][0].get("id")) == handed["id"]
     if status.get("playing") and status.get("length", 0) > 40 and 0 < left <= 8 and deck["set"] and deck.get("crossfade", True) \
-            and deck.get("handoff") != song["uid"] and not (deck.get("sleep") or {}).get("song"):
+            and deck.get("handoff") != song["uid"] and not (deck.get("sleep") or {}).get("song") and not runs_on:
         deck_update(lambda d: d.update(handoff=song["uid"]))
         was = deck_handoff(song, left)
         if was is not None:
@@ -6380,6 +6398,11 @@ def deck_tick(last):
         stopped = False
     if not (changed or stopped):
         return status
+    # The player ran on by itself into the song it was handed ahead of time
+    # (deck_prime_next): that's the song finishing, whatever the last reading
+    # said (Apple reports the old song at 0:00 for a moment as it goes).
+    if changed and song["service"] == "applemusic" and runs_on and str(status.get("id")) == handed.get("id"):
+        ran_out = True
     # Only if the song judged is still the Deck's (same): pressing Next (or
     # Previous, or playing a song) while this looked would otherwise skip again.
     if ran_out or stopped or not last.get("length"):
@@ -6390,6 +6413,23 @@ def deck_tick(last):
         quiet = not status.get("playing")
         deck_update(lambda d: d.update(playing=False, paused=quiet) if same(d) else None)
     return None
+
+
+PRIME_LEAD = 30                # seconds before a song's end its successor is handed to the player
+
+
+def deck_prime_next(deck, song, status, left):
+    """In a song's last half minute, hand Apple's player the song after it (when
+    both are Apple Music's, on the laptop), so the change is gapless. Once per
+    pair; a set changed since is simply started the usual way."""
+    coming = deck["set"][0] if deck["set"] else None
+    if not (coming and status.get("playing") and song.get("service") == "applemusic" == coming.get("service")
+            and status.get("length", 0) > 60 and 10 < left <= PRIME_LEAD and not deck_queue_room(deck)):
+        return
+    if (deck.get("primed") or {}).get("after") == song["uid"]:
+        return
+    reply = am_bridge({"action": "prime", "id": str(coming["id"])}, timeout=6) or {}
+    deck_update(lambda d: d.update(primed={"after": song["uid"], "id": str(coming["id"]) if reply.get("ok") else ""}))
 
 
 def deck_run():

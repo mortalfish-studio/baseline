@@ -10,7 +10,7 @@ A small add-on, **Baseline for Beatport**, lets Baseline work those pages. It ca
 - start them playing
 - list your Beatport playlists in the panel
 - add tracks to your likes (♥)
-- play Apple Music search results through Apple's own player in the page (MusicKit): a song within its album, an album, or an artist's top songs; and read what it's playing, where it is and how long it is (so the [Deck](../README.md#the-deck) knows when a song ends); find playlists (yours in your library, and Apple's), list all of yours, and read a playlist's songs, for the Deck. It only changes your library when you ask the Deck to *Save to Apple Music*, which makes one new playlist
+- play Apple Music search results through Apple's own player in the page (MusicKit): a song within its album, an album, or an artist's top songs; and read what it's playing, where it is and how long it is (so the [Deck](../README.md#the-deck) knows when a song ends); find playlists (yours in your library, and Apple's), list all of yours, and read a playlist's songs, for the Deck. It only changes your library when you ask the Deck to *Save to Apple Music*, which makes one new playlist In a song's last half minute the Deck hands that player the song after it (`prime`: MusicKit's *play next*), so the change is a skip to a song already loaded, not a fresh load with a second or two of silence.
 - for the Deck's *Save to*, make a new private playlist of a set's songs in your YouTube Music or Beatport account (Beatport's own sign-in is used inside its page and never leaves it); only when you press it
 - turn a page's volume down and back up, so the Deck can fade one app into the next
 - keep only one thing playing at a time
