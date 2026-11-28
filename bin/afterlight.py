@@ -8424,6 +8424,7 @@ def deck_voice_due(deck):
                 and song["rid"] not in (deck.get("spoken") or []) and voice_ready())
 
 
+HANDOFF_FLOOR = 0.35           # how far a song fades before the next is started (of its level)
 HANDOFF_LEAD = 2.5           # seconds before the end the next song is started (it takes a moment to load)
 
 
@@ -8436,9 +8437,13 @@ def deck_handoff(song, left):
     if not was:
         return None
     deck_fade_mark(song, was)
+    # Down to about a third, evenly, not to nothing: the next song takes a
+    # second or two to load once it's asked for, and a song faded right out
+    # before that left four or five seconds of silence between two songs.
+    # This way the old one is still heard until the new one starts.
     steps = 10
     for i in range(1, steps + 1):
-        deck_app_volume(song, round(was * max(0.08, (1 - i / steps) ** 2), 3))
+        deck_app_volume(song, round(was * (1 - (1 - HANDOFF_FLOOR) * i / steps), 3))
         time.sleep(max(0.15, (left - HANDOFF_LEAD) / steps))
     return was
 

@@ -1235,7 +1235,8 @@ class DeckTests(TempCase):
         self.patch("deck_status", lambda d: {"time": 196, "length": 200, "playing": True, "id": "1"})
         al.deck_tick({"time": 194, "length": 200, "playing": True, "id": "1"})
         self.assertEqual(started, ["b"])
-        self.assertEqual(volumes[1:4], [("a", 0.648), ("a", 0.512), ("a", 0.392)])     # easing out
+        self.assertEqual(volumes[1:4], [("a", 0.748), ("a", 0.696), ("a", 0.644)])     # easing down, evenly
+        self.assertGreaterEqual(min(v for _, v in volumes[1:11]), 0.8 * al.HANDOFF_FLOOR - 1e-9)   # to about a third, never to nothing
         self.assertEqual(volumes[-1], ("a", 0.8))                                      # and put back
         self.assertEqual(al.deck_read()["now"]["uid"], "b")
 
