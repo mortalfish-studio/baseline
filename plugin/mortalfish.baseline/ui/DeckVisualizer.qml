@@ -20,7 +20,10 @@ Item {
   property color teal: "#62b6ff"
   property color ground: "#130c15"
   readonly property int count: 28
-  readonly property real floorY: Math.round(height * 0.72)
+  // In a small strip: just the bars and their caps, using its whole height (the
+  // halo and the reflection can't be seen at that size, and cost as much again).
+  property bool plain: false
+  readonly property real floorY: plain ? height : Math.round(height * 0.72)
 
   property var levels: []
   property var peaks: []
@@ -161,12 +164,15 @@ Item {
       required property int index
       readonly property color c: viz.tone(index)
       readonly property real level: viz.levels[index] || 0
-      readonly property real barHeight: Math.max(2, (viz.floorY - 8) * level)
+      // (In a small strip the bars reach further: there's no halo above them to leave room for.)
+      readonly property real barHeight: viz.plain ? Math.max(2, (viz.floorY - 3) * Math.min(1, level * 1.5))
+                                                  : Math.max(2, (viz.floorY - 8) * level)
       x: index * (viz.barWidth + viz.gap)
       width: viz.barWidth
       height: viz.height
       // The halo: wider, faint, fading upward.
       Rectangle {
+        visible: !viz.plain
         x: -viz.gap
         width: parent.width + viz.gap * 2
         height: parent.barHeight + 10
@@ -194,13 +200,15 @@ Item {
         width: parent.width
         height: 2
         radius: 1
-        y: viz.floorY - (viz.floorY - 8) * (viz.peaks[index] || 0) - 4
+        y: viz.plain ? viz.floorY - (viz.floorY - 3) * Math.min(1, (viz.peaks[index] || 0) * 1.5) - 2
+                     : viz.floorY - (viz.floorY - 8) * (viz.peaks[index] || 0) - 4
         visible: (viz.peaks[index] || 0) > 0.06
         color: Qt.lighter(c, 1.5)
         opacity: 0.9
       }
       // The reflection: the bar upside down, fading into the floor.
       Rectangle {
+        visible: !viz.plain
         width: parent.width
         y: viz.floorY + 3
         height: Math.min(viz.height - viz.floorY - 3, parent.barHeight * 0.6)

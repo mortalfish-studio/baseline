@@ -25,6 +25,7 @@ Item {
   property real bandFrom: -1            // the mix planned, on this song's clock, and its takeover
   property real bandSeconds: 0
   property real bandSwap: 0
+  property string hint: ""              // nothing to draw yet: why, said quietly in its place
   property real wide: 60                // seconds across
   property real needleAt: 0.35
   property color outColor: Commons.Color.accent
@@ -169,7 +170,17 @@ Item {
   }
   Rectangle { x: parent.width * Math.max(0, Math.min(1, lane.now / lane.safeLen)) - 1; y: lane.height - 5; width: 2; height: 6; color: lane.ink; opacity: 0.9 }
 
-  // Now.
-  Rectangle { x: lane.width * lane.needleAt - 3; width: 6; height: lane.mid; color: lane.ink; opacity: 0.08 }
-  Rectangle { x: lane.width * lane.needleAt - 0.75; width: 1.5; height: lane.mid; color: lane.ink; opacity: 0.9 }
+  // Now (not over nothing: with no ribbon and nothing moving, the words stand in).
+  Rectangle { visible: lane.hint === "" || lane.playing; x: lane.width * lane.needleAt - 3; width: 6; height: lane.mid; color: lane.ink; opacity: 0.08 }
+  Rectangle { visible: lane.hint === "" || lane.playing; x: lane.width * lane.needleAt - 0.75; width: 1.5; height: lane.mid; color: lane.ink; opacity: 0.9 }
+  Text {
+    visible: lane.hint !== ""
+    textFormat: Text.PlainText
+    anchors.horizontalCenter: parent.horizontalCenter
+    y: Math.max(0, lane.mid - height - 8)
+    text: lane.hint
+    color: lane.ink; opacity: 0.38
+    font.family: Style.font.family
+    font.pixelSize: Style.font.caption
+  }
 }

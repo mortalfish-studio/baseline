@@ -521,6 +521,8 @@
   "deck.emptyHint": "Add songs, or build a set, then press play",
   "deck.pause": "Pause",
   "deck.previous": "Back",
+  "deck.laneHear": "Its shape draws here as it plays, and is kept for next time",
+  "deck.laneRoom": "Played in a room, there's no sound here to draw its shape from",
   "deck.jobSongs": "Songs",
   "deck.jobOrder": "Order",
   "deck.jobJoins": "Joins",

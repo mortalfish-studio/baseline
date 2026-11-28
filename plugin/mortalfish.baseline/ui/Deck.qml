@@ -211,6 +211,13 @@ Item {
     if ((song.env || []).length > 1 && !song.learnt) return song.env
     return learned[song.uid] || ((song.env || []).length > 1 ? song.env : blankEnv)
   }
+  // An empty lane says why, and what fills it: nothing's known of the song yet.
+  readonly property string laneHint: {
+    if (!now) return ""
+    const known = envOf(now)
+    if (known !== blankEnv && known.length > 1) return ""
+    return inSonos ? strings.t("deck.laneRoom") : strings.t("deck.laneHear")
+  }
   // Keep what was heard of a song with its details (afterlight deck learn), so
   // next time its whole ribbon is there: when the song changes, when it's
   // paused, and every half minute while it plays.
@@ -2364,6 +2371,7 @@ Item {
                     anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
                     height: 32
                     id: deckViz
+                    plain: true
                     readonly property bool wanted: oneDeck.on && root.deck.playing
                     visible: opacity > 0.01
                     opacity: wanted ? 0.6 : 0
@@ -2390,6 +2398,7 @@ Item {
                     bandFrom: root.nextSong && root.bandSeconds > 0 ? root.bandStart : -1
                     bandSeconds: root.bandSeconds
                     bandSwap: root.bandSwap
+                    hint: root.laneHint
                     outColor: root.amber; inColor: root.teal; ink: root.ink
                   }
                   DeckWave {
@@ -3668,8 +3677,8 @@ Item {
                         color: root.teal
                         opacity: 0.75
                       }
-                      Item { Layout.fillWidth: true }
-                      // Play, pin, remove: there on hover (a pin stays lit), their room kept.
+                      // Play, pin, remove: there on hover (a pin stays lit), their room kept,
+                      // beside the song they act on; the row's free space comes after.
                       Row {
                         Layout.preferredWidth: root.actionsColumn
                         spacing: 0
@@ -3678,6 +3687,7 @@ Item {
                                       opacity: rowHover.hovered || row.isPinned ? 1 : 0; onClicked: root.run(["deck", "pin", slot.uid]) }
                         RoundButton { visible: !root.locked; glyph: "󰅖"; tip: strings.t("deck.remove"); opacity: rowHover.hovered ? 1 : 0; onClicked: root.run(["deck", "remove", slot.uid]) }
                       }
+                      Item { Layout.fillWidth: true }
                     }
                     HoverHandler { id: rowHover; cursorShape: root.dragging ? Qt.ClosedHandCursor : Qt.OpenHandCursor }
                     TapHandler {
@@ -3872,7 +3882,8 @@ Item {
 
               // ---- back to the top, or to the end, once you've scrolled away
               Row {
-                anchors.horizontalCenter: parent.horizontalCenter; anchors.bottom: parent.bottom
+                // At the right, clear of the songs (their words and numbers sit to the left).
+                anchors.right: parent.right; anchors.bottom: parent.bottom
                 anchors.margins: 12
                 spacing: 8
                 readonly property var list: root.wall ? wallView : setList
@@ -3913,6 +3924,7 @@ Item {
             Label { text: strings.t("deck.playIn").toUpperCase(); font.pixelSize: Style.font.caption; font.letterSpacing: 2; opacity: 0.55 }
             Item { Layout.fillWidth: true }
             ActionButton {
+              quiet: true
               visible: root.inSonos && root.otherRooms.some(r => !r.busy)
               icon: "󰇧"
               text: strings.t("deck.everywhere")
@@ -4518,6 +4530,7 @@ Item {
                 bandSeconds: root.bandSeconds
                 bandSwap: root.bandSwap
                 wide: 75
+                hint: root.laneHint
                 outColor: root.amber; inColor: root.teal; ink: root.ink
               }
             DeckWave {
