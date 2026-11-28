@@ -8,6 +8,13 @@
 (() => {
   if (window.__baselineMixer) return;
   window.__baselineMixer = true;
+  // These are players the Deck drives: it loads the next song in the same
+  // window. A music page asks "Leave app? Changes you made may not be saved"
+  // when it's left while playing (once you've touched it: a click, a media
+  // key), and that prompt stops the next song and pulls you to its window.
+  // Heard first (this runs before the page's own code), the question is
+  // never asked.
+  window.addEventListener("beforeunload", (event) => { event.stopImmediatePropagation(); }, true);
   const players = new Set();
   const play = HTMLMediaElement.prototype.play;
   // A page opened as the other deck (#baseline-quiet) is silent from its
