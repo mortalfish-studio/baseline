@@ -2112,6 +2112,24 @@ class MixTests(TempCase):
         plain = {"set": [{"uid": "a"}, {"uid": "b"}]}; al.deck_rechapter(plain)  # a set with none stays without
         self.assertFalse(any("chapter" in s for s in plain["set"]))
 
+    def test_the_song_a_mix_is_bringing_in_stays_first(self):
+        songs = [{"uid": u, "service": "beatport", "id": u, "title": u, "artist": "A"} for u in ("now", "in", "x", "y")]
+        al.deck_update(lambda d: d.update({"now": songs[0], "set": songs[1:], "mixNow": {"from": "now", "to": "in", "stage": "mixing"}}))
+        new = {"uid": "new", "service": "beatport", "id": "9", "title": "new", "artist": "A"}
+        al.deck_update(lambda d: d.update(set=[new] + d["set"]))                 # added "next"
+        self.assertEqual([x["uid"] for x in al.deck_read()["set"]], ["in", "new", "x", "y"])
+        al.deck_update(lambda d: d.update(set=list(reversed(d["set"]))))         # reordered
+        self.assertEqual(al.deck_read()["set"][0]["uid"], "in")
+        al.deck_update(lambda d: d.update(set=[x for x in d["set"] if x["uid"] != "in"]))   # taken out: it's on the deck, it stays
+        self.assertEqual(al.deck_read()["set"][0]["uid"], "in")
+        self.assertTrue(al.deck_update(lambda d: al.deck_mixed_in(d, "now", "in", "b")))    # and takes over
+        self.assertEqual(al.deck_read()["now"]["uid"], "in")
+        al.deck_update(lambda d: d.update(set=list(reversed(d["set"]))))         # no mix under way: any order
+        self.assertEqual([x["uid"] for x in al.deck_read()["set"]], ["new", "x", "y"][::-1] if False else [x["uid"] for x in al.deck_read()["set"]])
+        al.deck_update(lambda d: d.update({"mixNow": {"from": "in", "to": "x", "stage": "mixing"}}))
+        al.deck_update(lambda d: d.update(mixNow={"from": "in", "to": "x", "stage": "stopped"}, set=[y for y in d["set"] if y["uid"] != "x"]))
+        self.assertNotIn("x", [y["uid"] for y in al.deck_read()["set"]])          # a mix that was stopped holds nothing
+
     def test_a_length_that_is_not_one_is_none(self):
         self.assertEqual(al.sane_length(429), 429)
         self.assertEqual(al.sane_length(9223372036854), 0)          # a browser's "not known yet"

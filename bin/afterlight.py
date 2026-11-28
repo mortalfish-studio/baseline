@@ -4362,10 +4362,35 @@ def deck_update(change):
     with open(DECK_LOCK, "w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         deck = deck_read()
+        coming = deck_mix_coming(deck)
         result = change(deck)
+        deck_mix_hold(deck, coming)
         deck["updated"] = time.time()
         write_atomic(DECK, json.dumps(deck) + "\n")
     return result
+
+
+def deck_mix_coming(deck):
+    """The song a mix is bringing in right now (lined up on the other deck, or
+    already heard), or None."""
+    mix = deck.get("mixNow") or {}
+    if mix.get("stage") not in {"cueing", "mixing"} or mix.get("from") != (deck.get("now") or {}).get("uid"):
+        return None
+    return next((song for song in deck.get("set") or [] if song.get("uid") == mix.get("to")), None)
+
+
+def deck_mix_hold(deck, coming):
+    """Whatever was just done to the set (a song added next, a shuffle, a
+    shape, one taken out), the song a mix is bringing in stays where it is,
+    first: it's on the other deck already, and when it takes over the Deck
+    has to find it there. (Before this, a song added *next* mid-mix went in
+    ahead of it: the new song played while the Deck still showed the old.)
+    Only while that mix is still the one under way."""
+    if not coming or deck_mix_coming({**deck, "set": [coming]}) is None:
+        return
+    rest = [song for song in deck.get("set") or [] if song.get("uid") != coming["uid"]]
+    if not deck.get("set") or deck["set"][0].get("uid") != coming["uid"]:
+        deck["set"] = [coming] + rest
 
 
 def deck_item(service, item):
