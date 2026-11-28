@@ -7772,7 +7772,10 @@ def deck_guests_alive(guests):
 def deck_guests_heal(deck):
     """Requests are open but their server has gone (a crash, a restart): start
     it again, at the same link. Not after the night's 8 hours."""
-    guests = deck.get("guests") or {}
+    # As the Deck stands this moment, not as the watcher read it a tick ago:
+    # requests closed since then (their server stopped on purpose) were being
+    # opened again here, under a new link.
+    guests = deck_read().get("guests") or {} if deck.get("guests") else {}
     if guests and not deck_guests_alive(guests) and time.time() - (guests.get("since") or 0) < DECK_GUESTS_HOURS * 3600:
         subprocess.Popen([str(REPO / "bin/afterlight"), "deck", "guests", "on"], stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
