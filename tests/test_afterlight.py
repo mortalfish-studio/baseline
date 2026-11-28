@@ -1988,6 +1988,20 @@ class MixTests(TempCase):
         self.assertEqual(shown["now"]["learnt"], 1.0)
         self.assertNotIn("learnt", shown["set"][0])
 
+    def test_beatport_builds_take_the_version_made_for_mixing(self):
+        self.assertEqual(al.dj_version_rank("Cola (Extended Mix)"), 0)
+        self.assertEqual(al.dj_version_rank("Cola (Original Mix)"), 1)
+        self.assertEqual(al.dj_version_rank("Cola (Someone Remix)"), 2)
+        self.assertEqual(al.dj_version_rank("Cola (Radio Edit)"), 3)
+        self.assertEqual(al.dj_version_rank("Cola (Radio Edit)", "Cola Radio Edit"), 2)      # asked for
+        self.assertEqual(al.dj_version_rank("Cola (Extended Radio Mix)"), 0)
+        found = [{"kind": "song", "title": "Cola (Radio Edit)", "subtitle": "CamelPhat • Defected", "id": "1"},
+                 {"kind": "song", "title": "Cola (Extended Mix)", "subtitle": "CamelPhat • Defected", "id": "2"},
+                 {"kind": "song", "title": "Cola (Original Mix)", "subtitle": "CamelPhat • Defected", "id": "3"}]
+        with mock.patch.object(al, "beatport_search_tracks", lambda q: found):
+            (idea, match), = al.find_songs("beatport", [{"t": "Cola", "a": "CamelPhat"}])
+        self.assertEqual(match["id"], "2")
+
     def test_a_length_that_is_not_one_is_none(self):
         self.assertEqual(al.sane_length(429), 429)
         self.assertEqual(al.sane_length(9223372036854), 0)          # a browser's "not known yet"

@@ -4243,6 +4243,20 @@ def grok_ideas(query, ask=None, count=6, timeout=45, shape=False, mix=False, job
 ODD_VERSIONS = ("live", "instrumental", "karaoke", "acapella", "a cappella", "tribute", "cover", "8-bit", "lullaby")
 
 
+def dj_version_rank(title, asked=""):
+    """How well a Beatport version suits mixing, best first: an extended mix
+    (0), an original or club mix (1), anything else (2), a radio or short
+    edit (3), unless that's what was asked for."""
+    t, a = title.lower(), asked.lower()
+    if re.search(r"\b(radio|short|single)\b|\bedit\)", t) and not re.search(r"\bedit\b|\bradio\b", a) and "extended" not in t:
+        return 3
+    if "extended" in t:
+        return 0
+    if re.search(r"\b(original|club)\b", t):
+        return 1
+    return 2
+
+
 def find_songs(service, ideas):
     """Each of Grok's ideas looked up on the service at once: [(idea, best song or None)]."""
     from concurrent.futures import ThreadPoolExecutor
@@ -4257,6 +4271,10 @@ def find_songs(service, ideas):
         # The version people know first: not a live take, instrumental or karaoke one, unless that was asked for.
         odd = lambda i: any(w in i["title"].lower() and w not in idea["t"].lower() for w in ODD_VERSIONS)
         same.sort(key=odd)
+        if service == "beatport":
+            # For the decks: the version made to be mixed (its long intro and
+            # outro), not the radio edit, unless an edit was asked for.
+            same.sort(key=lambda i: (odd(i), dj_version_rank(i["title"], idea["t"])))
         artist = set(song_key(idea["a"]).split())
         by = lambda i: set(song_key(str(i.get("subtitle", "")).split(" • ")[0]).split())
         # The artist Grok named, not a cover or a tribute act.
@@ -9591,8 +9609,14 @@ def deck_build(settings, minutes, brief, start="", replace=False, seed=None, son
            + "Shape it like a good DJ: ease in, build the energy, peak around two thirds of the way, then wind down. "
              "Keep neighbouring songs compatible in tempo and mood; no song twice; well-known enough to be on streaming "
              "services. In each 'w', say its job in the set in a few words (opener, builds, peak, cool-down…).")
-    ideas = grok_ideas("", ask=ask, count=ask_for, timeout=150, shape=True, job="build")
     service = (settings.get("music") or {}).get("service", "ytmusic")
+    if service == "beatport":
+        # From Beatport the set is beat-mixed, song into song: built for that.
+        ask += (" This set will be DJ-mixed on two decks, each song beat-matched into the next: choose dance tracks "
+                "sold on Beatport (club releases with an extended or original mix, not pop radio songs), keep each "
+                "song within about 6% of the tempo of the one before, and move between keys that mix (the same key, "
+                "its relative, or a step round the Camelot wheel).")
+    ideas = grok_ideas("", ask=ask, count=ask_for, timeout=150, shape=True, job="build")
     found, matches = [], []
     # Not what's playing, nor (unless it's replaced) a song already in the set.
     deck = deck_read()
@@ -9621,6 +9645,13 @@ def deck_build(settings, minutes, brief, start="", replace=False, seed=None, son
     if not songs:
         found = deck_build_top_up(found, minutes, service, brief, seen)
     deck_build_land(found, replace, after)
+    if service == "beatport":
+        # Ready to mix: where two of the new songs don't flow (a tempo jump, keys
+        # that clash), just those are moved; the set's shape, the song it
+        # follows, yours and pinned ones stay. (Their tempos and keys came with them.)
+        built = {s["uid"] for s in found}
+        deck_update(lambda d: deck_tidy(d, built))
+        deck_after_edit()
 
 
 def deck_build_fit(found, matches, minutes, songs, seed):
