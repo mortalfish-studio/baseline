@@ -7156,7 +7156,9 @@ def deck_shape(d, how):
     if how == "bumps":
         # What's left after smoothing still shows: those bumps are real.
         d["shaped"] = []
-        return deck_smooth_bumps(d, full, details.get("now"))
+        moved = deck_smooth_bumps(d, full, details.get("now"))
+        deck_rechapter(d)
+        return moved
     d["shaped"] = [s["uid"] for s in d["set"]]      # placed by a shape: no ◆ for these
     known = [s for s in songs if info(s).get(field)]
     rest = [s for s in songs if not info(s).get(field)]
@@ -7188,7 +7190,23 @@ def deck_shape(d, how):
         known = ordered
     for i, song in zip(slots, known + rest):
         d["set"][i] = song
+    deck_rechapter(d, arc=how == "arc")
     return True
+
+
+def deck_rechapter(d, arc=True):
+    """A set that has chapters, put in a new order (a song keeping the name of
+    the chapter it left turns the headings into a scatter of one-song Builds
+    and Warm ups). Still shaped like a night (an arc, or a few bumps put
+    right): its chapters go by where each song now falls. Any other order
+    (shuffled, by tempo, by key) has no warm-up or peak: the chapters go."""
+    if not any(song.get("chapter") for song in d["set"]):
+        return
+    if arc:
+        night_chapters(d["set"])
+    else:
+        for song in d["set"]:
+            song.pop("chapter", None)
 
 
 def deck_bump(before, song):
@@ -8972,6 +8990,7 @@ def deck_command(settings, args):
             random.shuffle(songs)
             for i, song in zip(slots, songs):
                 d["set"][i] = song
+            deck_rechapter(d, arc=False)
         deck_edit(shuffle)
         deck_after_edit()
     elif action == "clear":

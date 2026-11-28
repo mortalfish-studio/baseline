@@ -2100,6 +2100,17 @@ class MixTests(TempCase):
             al.deck_pass_over(song)
         self.assertEqual([x["uid"] for x in al.deck_read()["set"]], ["p2"])
 
+    def test_a_reordered_set_has_no_scattered_chapters(self):
+        def made():
+            return {"set": [{"uid": str(i), "chapter": c} for i, c in enumerate(["Warm up", "Build", "Build", "Peak", "Peak", "Wind down"] * 2)]}
+        d = made(); d["set"].reverse(); al.deck_rechapter(d)                     # still a night: by where each song falls now
+        names = [s["chapter"] for s in d["set"]]
+        self.assertEqual(names, sorted(names, key=al.CHAPTERS.index))
+        d = made(); al.deck_rechapter(d, arc=False)                              # shuffled, or sorted by tempo: no chapters
+        self.assertFalse(any("chapter" in s for s in d["set"]))
+        plain = {"set": [{"uid": "a"}, {"uid": "b"}]}; al.deck_rechapter(plain)  # a set with none stays without
+        self.assertFalse(any("chapter" in s for s in plain["set"]))
+
     def test_a_length_that_is_not_one_is_none(self):
         self.assertEqual(al.sane_length(429), 429)
         self.assertEqual(al.sane_length(9223372036854), 0)          # a browser's "not known yet"
