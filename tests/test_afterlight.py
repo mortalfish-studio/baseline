@@ -2145,6 +2145,20 @@ class MixTests(TempCase):
         plain = [{"uid": str(i)} for i in range(8)]
         self.assertFalse(any("chapter" in s for s in al.deck_end_wind_down(plain)))      # a set without chapters stays without
 
+    def test_a_beatport_song_playing_only_its_sample_is_started_again_once(self):
+        song = {"uid": "s1", "service": "beatport", "id": "77", "title": "Long One", "artist": "A"}
+        al.deck_update(lambda d: d.update({"now": song, "playing": True}))
+        al.deck_details_note(song, length=328)
+        started = []
+        al.DECK_SAMPLE.clear()
+        with mock.patch.object(al, "deck_play_laptop", lambda s, start_at=0: started.append(s["uid"])), \
+             mock.patch.object(al, "mix_log", lambda *a: None):
+            deck = al.deck_read()
+            self.assertFalse(al.deck_sample_playing(deck, song, {"playing": True, "length": 328, "time": 10}))   # the whole of it
+            self.assertTrue(al.deck_sample_playing(deck, song, {"playing": True, "length": 120, "time": 10}))    # its sample
+            self.assertFalse(al.deck_sample_playing(deck, song, {"playing": True, "length": 120, "time": 20}))   # once per song
+        self.assertEqual(started, ["s1"])
+
     def test_a_length_that_is_not_one_is_none(self):
         self.assertEqual(al.sane_length(429), 429)
         self.assertEqual(al.sane_length(9223372036854), 0)          # a browser's "not known yet"

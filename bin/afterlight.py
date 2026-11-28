@@ -6362,6 +6362,8 @@ def deck_tick(last):
     if stall is not None:
         return stall or None
     song = deck["now"]
+    if deck_sample_playing(deck, song, status):
+        return status
     started = (deck.get("expect") or {}).get("since")
     def same(d):
         return d.get("playing") and (d.get("now") or {}).get("uid") == song["uid"] \
@@ -6413,6 +6415,30 @@ def deck_tick(last):
         quiet = not status.get("playing")
         deck_update(lambda d: d.update(playing=False, paused=quiet) if same(d) else None)
     return None
+
+
+DECK_SAMPLE = {}               # the song last started again because only its sample was playing
+
+
+def deck_sample_playing(deck, song, status):
+    """Beatport's page now and then starts a track's two-minute sample though
+    it streams the whole of it (seen once: a 5:28 song that played 2:00 and
+    stopped the set). When what plays is two minutes long and the song is
+    known to be a good deal longer, it's started again, once per song. True
+    when it was."""
+    if song.get("service") != "beatport" or deck.get("mixDeck") or not status.get("playing"):
+        return False
+    known = deck_details_read().get(deck_song_key(song), {})
+    full, heard = known.get("length") or song.get("length") or 0, status.get("length") or 0
+    if not (0 < heard <= 150 and full > heard + 45) or known.get("preview") or DECK_SAMPLE.get("uid") == song["uid"]:
+        return False
+    DECK_SAMPLE["uid"] = song["uid"]
+    mix_log("only the sample was playing: started again", song.get("title"), {"plays": heard, "is": full})
+    deck_play_laptop(song)
+    started = time.time()
+    deck_update(lambda d: d.update(expect={"uid": song["uid"], "since": started})
+                if (d.get("now") or {}).get("uid") == song["uid"] else None)
+    return True
 
 
 PRIME_LEAD = 30                # seconds before a song's end its successor is handed to the player
