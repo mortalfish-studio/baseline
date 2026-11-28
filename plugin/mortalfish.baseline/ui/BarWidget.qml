@@ -405,7 +405,7 @@ BarWidget {
     // The Deck: the set of songs to arrange, play and send to a room.
     function deck(): void { root.openDeck() }
     // The Deck on one view: "stage", "requests" (the guests' card), "songs" (or "autodj"),
-    // "order", "joins" (or "mix"), or "set" (none).
+    // "order", "joins" (or "mix"), "build" (Build a set, in the crate), or "set" (none).
     function deckView(name: string): void {
       root.openDeck()
       if (deckLoader.item) deckLoader.item.view(name)

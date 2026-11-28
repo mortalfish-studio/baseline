@@ -1043,6 +1043,7 @@ Item {
     guestsOpen = name === "requests"
     autodjOpen = name === "autodj" || name === "songs"
     shapeOpen = name === "order"
+    if (name === "build") { setCrate(true); buildOpen = true } else if (name === "set") buildOpen = false
     mixOpen = name === "mix" || name === "joins"
     qrBig = false
   }
@@ -1638,7 +1639,8 @@ Item {
                     }
                   }
                 }
-                RowLayout {
+                // How much: a length, or a number of songs. The chips wrap to the crate's width.
+                Flow {
                   visible: root.buildShown
                   Layout.fillWidth: true
                   spacing: 6
@@ -1664,7 +1666,7 @@ Item {
                     }
                   }
                   // Or a number of songs.
-                  Rectangle { width: 1; height: 16; color: Util.alpha(root.ink, 0.15); Layout.alignment: Qt.AlignVCenter }
+                  Item { width: 9; height: 24; Rectangle { anchors.centerIn: parent; width: 1; height: 14; color: Util.alpha(root.ink, 0.15) } }
                   Repeater {
                     model: [10, 20, 30]
                     delegate: Rectangle {
@@ -1686,43 +1688,13 @@ Item {
                       TapHandler { onTapped: build.songs = modelData }
                     }
                   }
-                  Item { Layout.fillWidth: true }
-                  // Prep: scouts dig from different angles, the judge picks.
-                  DjChip {
-                    glyph: "󰚩"; text: strings.t("deck.buildDeep"); on: build.deep
-                    onTapped: build.deep = !build.deep
-                    id: deepChip
-                    HoverHandler { onHoveredChanged: root.hint(deepChip, strings.t("deck.buildDeepTip"), hovered) }
-                  }
-                  ActionButton {
-                    icon: "✦"
-                    text: strings.t("deck.buildGo")
-                    enabled: brief.text.trim() !== "" || !!root.seed
-                    onClicked: {
-                      const args = ["deck", "build", String(build.songs || build.minutes)]
-                      if (build.songs) args.push("--songs")
-                      if (brief.text.trim() !== "") args.push(brief.text.trim())
-                      // It grows from your pick, or from what it follows: the last song of the set, or the one playing.
-                      const set = root.deck.set || []
-                      const follows = build.land === "after" && set.length ? set[set.length - 1] : root.now
-                      if (root.seed) args.push("--seed", JSON.stringify(root.seed))
-                      else if (follows) args.push("--start", follows.title + " by " + follows.artist)
-                      if (set.length === 0 || build.land === "replace") args.push("--replace")
-                      else if (build.land === "after") args.push("--after")
-                      if (build.deep) args.push("--deep")
-                      args.push("--service", root.seed ? root.seedService : root.service)
-                      root.runLong(args)
-                      root.seed = null
-                      root.buildOpen = false
-                    }
-                  }
                 }
                 // With songs in the set already: where the new ones go.
-                RowLayout {
+                Flow {
                   visible: root.buildShown && (root.deck.set || []).length > 0
                   Layout.fillWidth: true
                   spacing: 6
-                  Label { text: strings.t("deck.buildLand"); font.pixelSize: Style.font.caption; opacity: 0.55 }
+                  Label { height: 24; verticalAlignment: Text.AlignVCenter; text: strings.t("deck.buildLand"); font.pixelSize: Style.font.caption; opacity: 0.55 }
                   Repeater {
                     model: [{ key: "next", glyph: "󰒭" }, { key: "after", glyph: "󰼨" }, { key: "replace", glyph: "󰑐" }]
                     delegate: Rectangle {
@@ -1745,7 +1717,6 @@ Item {
                       TapHandler { onTapped: build.land = modelData.key }
                     }
                   }
-                  Item { Layout.fillWidth: true }
                 }
                 // The song it grows from, picked with ✦ on a song below.
                 Rectangle {
@@ -1794,6 +1765,43 @@ Item {
                   font.pixelSize: Style.font.caption
                   opacity: 0.55
                 }
+                // Last, on a line of its own: how hard to look, and go.
+                RowLayout {
+                  visible: root.buildShown
+                  Layout.fillWidth: true
+                  spacing: 8
+                  // Prep: scouts dig from different angles, the judge picks.
+                  DjChip {
+                    glyph: "󰚩"; text: strings.t("deck.buildDeep"); on: build.deep
+                    onTapped: build.deep = !build.deep
+                    id: deepChip
+                    HoverHandler { onHoveredChanged: root.hint(deepChip, strings.t("deck.buildDeepTip"), hovered) }
+                  }
+                  Item { Layout.fillWidth: true }
+                  ActionButton {
+                    icon: "✦"
+                    solid: true
+                    text: strings.t("deck.buildGo")
+                    enabled: brief.text.trim() !== "" || !!root.seed
+                    onClicked: {
+                      const args = ["deck", "build", String(build.songs || build.minutes)]
+                      if (build.songs) args.push("--songs")
+                      if (brief.text.trim() !== "") args.push(brief.text.trim())
+                      // It grows from your pick, or from what it follows: the last song of the set, or the one playing.
+                      const set = root.deck.set || []
+                      const follows = build.land === "after" && set.length ? set[set.length - 1] : root.now
+                      if (root.seed) args.push("--seed", JSON.stringify(root.seed))
+                      else if (follows) args.push("--start", follows.title + " by " + follows.artist)
+                      if (set.length === 0 || build.land === "replace") args.push("--replace")
+                      else if (build.land === "after") args.push("--after")
+                      if (build.deep) args.push("--deep")
+                      args.push("--service", root.seed ? root.seedService : root.service)
+                      root.runLong(args)
+                      root.seed = null
+                      root.buildOpen = false
+                    }
+                  }
+                                }
               }
             }
 
@@ -3247,14 +3255,16 @@ Item {
                   }
                   Rectangle {
                     visible: root.runningLow
-                    width: parent.width - 16
+                    // As wide as the songs above it, its words starting where their names do.
+                    width: parent.width
                     height: 46
-                    radius: Style.cornerRadius > 0 ? 6 : 0
+                    radius: Style.cornerRadius > 0 ? 5 : 0
                     color: Util.alpha(root.amber, 0.05)
                     border.width: 1
                     border.color: Util.alpha(root.amber, 0.3)
                     Row {
-                      anchors.centerIn: parent
+                      anchors.verticalCenter: parent.verticalCenter
+                      x: 6 + 22 + 12 + 42 + 12
                       spacing: 14
                       Label {
                         anchors.verticalCenter: parent.verticalCenter

@@ -6789,9 +6789,17 @@ def deck_details_fill():
             art = beatport_image(track.get("release") or {}) or beatport_image(track)
             wave = str(track.get("track_waveform_url") or "")
             wave = wave.replace("{w}x{h}", "1500x250") if wave.startswith("https://") and "{w}x{h}" in wave else ""
-            length = had.get("length") or round((track.get("length_ms") or 0) / 1000)
-            deck_details_note(song, **({"art": art} if art and not song.get("thumb") else {}), wave=wave,
-                              **deck_song_shape(wave, length, had.get("bpm") or track.get("bpm")))
+            # Its length, tempo and key are on that page too: kept when the song
+            # didn't bring them (one added by hand, or from an old set), since a
+            # song with no tempo can't be mixed and one with no length has no shape.
+            length = had.get("length") or song.get("length") \
+                or round((track.get("length") or track.get("track_length_ms") or track.get("length_ms") or 0) / 1000)
+            bpm = had.get("bpm") or song.get("bpm") or track.get("bpm")
+            key = had.get("key") or song.get("key") or str(track.get("key_camelot") or "") \
+                or camelot(track.get("key_name") or track.get("key") or "")
+            known = {k: v for k, v in (("length", sane_length(length)), ("bpm", bpm), ("key", key)) if v and not had.get(k)}
+            deck_details_note(song, **({"art": art} if art and not song.get("thumb") else {}), wave=wave, **known,
+                              **deck_song_shape(wave, length, bpm))
         # Covers: anything else without one gets Apple's, by title and artist.
         for song in [s for s in songs if not s.get("thumb") and s.get("service") != "beatport"][:30]:
             try:
