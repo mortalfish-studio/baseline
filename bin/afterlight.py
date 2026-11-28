@@ -9812,6 +9812,7 @@ def deck_save_draft(found):
         return ""
     what = str(found[0].get("from") or "").lstrip("✦ ").strip() or found[0].get("title", "")
     what = re.sub(r"^music that (grows|carries on) from\s+", "", what, flags=re.I).strip("«» ")
+    what = re.sub(r"\s*[(\[][^)\]]*$", "", what)          # cut short part-way through a bracket: without it
     name = clean_text(f"Draft · {what}", 60)
     saved = [x for x in deck_sets() if x["name"].lower() != name.lower()]
     for old in [x for x in saved if x.get("draft")][DECK_DRAFTS - 1:]:

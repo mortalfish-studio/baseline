@@ -2076,6 +2076,8 @@ class MixTests(TempCase):
             al.deck_save_draft(built(n, f"party {n}"))
         self.assertEqual(sum(1 for x in al.deck_sets() if x.get("draft")), al.DECK_DRAFTS)   # only the last five drafts
         self.assertEqual(al.deck_save_draft([]), "")
+        cut = [{"uid": "c", "service": "beatport", "id": "7", "title": "T", "artist": "A", "from": "✦ music that grows from Movin' To The Sun (Extended"}]
+        self.assertEqual(al.deck_save_draft(cut), "Draft · Movin' To The Sun")
 
     def test_a_length_that_is_not_one_is_none(self):
         self.assertEqual(al.sane_length(429), 429)
