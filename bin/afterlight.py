@@ -5046,6 +5046,7 @@ MIX_TAIL = 2.0                 # seconds of the outgoing song kept clear after a
 MIX_LISTEN = 16                # seconds each deck is heard for, to find its beats
 MIX_LENGTH_SLACK = 4           # seconds a song's length may differ from the catalogue's
 MIX_SURE = 0.35                # how clearly the kicks must fold onto the beat to blend on it
+MIX_FAIR_TEMPO = 0.012         # ...or half as clearly, with the tempo heard within 1.2% of the catalogue's
 
 
 MIX_STYLES = ("swap", "beat", "smooth", "filter", "cut")
@@ -5510,15 +5511,23 @@ def deck_mix_cue(a, b, live, idle, url_b, say, route=None, wanted=lambda: True, 
     # beats were heard to fall is still the best guess (the re-syncs through
     # the mix put it right), but not a tempo heard that faintly: the
     # catalogue's stands then.
-    def heard(g, key):
+    # Heard faintly (busy percussion blurs the kick): still good enough to blend
+    # on when the tempo it heard agrees with the catalogue's, since both songs
+    # are checked against each other four seconds into the mix and put right.
+    def fair(g, song):
         if clear(g):
-            return g.get(key)
-        return g.get(key) if key == "offset" and chosen and g.get("ok") and g.get("sure", 0) >= MIX_SURE / 2 else None
+            return True
+        listed = song.get("bpm") or 0
+        return bool(g.get("ok")) and g.get("sure", 0) >= MIX_SURE / 2 and listed > 0 and g.get("period", 0) > 0 \
+            and abs(60 / g["period"] - listed) / listed <= MIX_FAIR_TEMPO
+    def heard(g, key, song):
+        return g.get(key) if fair(g, song) else None
     # Beats that can't be lined up aren't blended: a cut on the downbeat
     # instead, unless this mix's style was picked by hand.
-    plan = mix_plan(a, b, length_a, heard(grid_a, "offset") or 0, heard(grid_b, "offset") or 0,
-                    heard(grid_a, "period"), heard(grid_b, "period"),
-                    style=style if chosen or (clear(grid_a) and clear(grid_b)) else "cut", bars=bars, soonest=soonest,
+    blend = chosen or (fair(grid_a, a) and fair(grid_b, b))
+    plan = mix_plan(a, b, length_a, heard(grid_a, "offset", a) or 0, heard(grid_b, "offset", b) or 0,
+                    heard(grid_a, "period", a), heard(grid_b, "period", b),
+                    style=style if blend else "cut", bars=bars, soonest=soonest,
                     notbefore=(look_a.get("time") or 0) + 10)
     if not plan:
         say("too short to mix out of", length_a)
@@ -5541,9 +5550,9 @@ def deck_mix_cue(a, b, live, idle, url_b, say, route=None, wanted=lambda: True, 
         # or the song was already past it): mix at the next phrase instead of
         # not at all, shorter if that's what fits.
         say("too late for that place: the next phrase instead", round(lead, 1))
-        plan = mix_plan(a, b, length_a, heard(grid_a, "offset") or 0, heard(grid_b, "offset") or 0,
-                        heard(grid_a, "period"), heard(grid_b, "period"),
-                        style=style if chosen or (clear(grid_a) and clear(grid_b)) else "cut", bars=0,
+        plan = mix_plan(a, b, length_a, heard(grid_a, "offset", a) or 0, heard(grid_b, "offset", b) or 0,
+                        heard(grid_a, "period", a), heard(grid_b, "period", b),
+                        style=style if blend else "cut", bars=0,
                         soonest=(look_a.get("time") or 0) + 10, notbefore=(look_a.get("time") or 0) + 10)
         if not plan:
             say("too short to mix out of", length_a)
@@ -9951,14 +9960,19 @@ def deck_prep_long(settings, minutes, brief, start="", replace=False, seed=None,
     legs = max(2, round(minutes / PREP_LEG_MINUTES))
     each = round(minutes / legs)
     whole, opener = [], seed
+    def so_far():
+        known = deck_details_read()
+        return sum((known.get(deck_song_key(x), {}).get("length") or x.get("length") or SONG_SECONDS) for x in whole) / 60
     for leg in range(legs):
+        # The last leg makes up whatever the others fell short by (songs left out), within reason.
+        this = each if leg < legs - 1 else max(20, min(each + 30, round(minutes - so_far())))
         phase = ("This is the first part of a longer night: ease in and build, and end still rising, not winding down. "
                  if leg == 0 else
                  "This is the last part of a longer night: carry on from where it is, peak, then wind down to the end. "
                  if leg == legs - 1 else
                  "This is a middle part of a longer night: carry on from where it is and keep the floor moving; don't "
                  "ease in or wind down. ")
-        found = deck_prep(settings, each, brief, start if leg == 0 else "", replace, opener, land=False,
+        found = deck_prep(settings, this, brief, start if leg == 0 else "", replace, opener, land=False,
                           avoid={song_key(x["title"]) for x in whole}, phase=phase)
         if not found:
             break

@@ -2043,7 +2043,8 @@ class MixTests(TempCase):
              mock.patch.object(al, "deck_update", lambda fn: None), mock.patch.object(al, "deck_after_edit", lambda: None):
             al.deck_prep_long({"music": {"service": "beatport"}}, 180, "a party")
         self.assertEqual(len(calls), 3)                                           # three hours: three legs
-        self.assertTrue(all(c["minutes"] == 60 and not c["land"] for c in calls))
+        self.assertTrue(all(not c["land"] for c in calls))
+        self.assertEqual([c["minutes"] for c in calls], [60, 60, 90])             # the last makes up what the others fell short by (within reason)
         self.assertIsNone(calls[0]["seed"])
         self.assertEqual(calls[1]["seed"]["uid"], "l0s2")                         # each grows from the last song before it
         self.assertIn(al.song_key("Song 0-0 (Extended Mix)"), calls[1]["avoid"])   # and is told what's taken
