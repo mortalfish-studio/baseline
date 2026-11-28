@@ -206,21 +206,42 @@ Item {
   readonly property var blankEnv: Array(600).fill(0)
   function envOf(song) {
     if (!song) return []
-    if ((song.env || []).length > 1) return song.env
-    return learned[song.uid] || blankEnv
+    // Known for sure (Beatport's): that. Heard before (kept with the song, `learnt`): that,
+    // or what's being heard now, which has it and more.
+    if ((song.env || []).length > 1 && !song.learnt) return song.env
+    return learned[song.uid] || ((song.env || []).length > 1 ? song.env : blankEnv)
+  }
+  // Keep what was heard of a song with its details (afterlight deck learn), so
+  // next time its whole ribbon is there: when the song changes, when it's
+  // paused, and every half minute while it plays.
+  function keepLearned(uid) {
+    const heard = learned[uid]
+    if (!uid || !heard || heard.length !== 600) return
+    run(["deck", "learn", uid, heard.map(v => Math.max(0, Math.min(99, Math.round(v * 99)))).join(",")])
   }
   Timer {
     interval: 500; repeat: true
-    running: root.seen && root.deck.playing && root.pos.playing !== false && !!root.now && (root.now.env || []).length < 2 && !root.inSonos
+    running: root.seen && root.deck.playing && root.pos.playing !== false && !!root.now
+             && ((root.now.env || []).length < 2 || !!root.now.learnt) && !root.inSonos
     property int ticks: 0
+    onRunningChanged: if (!running && root.learningUid !== "") root.keepLearned(root.learningUid)
     onTriggered: {
       const viz = root.stageOn ? stageViz : deckViz
       const levels = viz ? (viz.levels || []) : []
       const len = root.songLen
       if (!levels.length || root.pos.uid !== root.now.uid) return
       if (root.learningUid !== root.now.uid) {
+        if (root.learningUid !== "") root.keepLearned(root.learningUid)
+        // A long night: only the last few dozen songs stay in hand (the rest are kept with their details).
+        const held = Object.keys(root.learned)
+        if (held.length > 60) {
+            const fewer = {}
+            for (const uid of held.slice(-40)) fewer[uid] = root.learned[uid]
+            root.learned = fewer
+        }
         root.learningUid = root.now.uid
-        root.learning = (root.learned[root.now.uid] || root.blankEnv).slice()
+        const kept = root.now.learnt && (root.now.env || []).length === 600 ? root.now.env : null
+        root.learning = (root.learned[root.now.uid] || kept || root.blankEnv).slice()
         root.learnedAt = -1
       }
       let sum = 0
@@ -238,6 +259,7 @@ Item {
         all[root.now.uid] = root.learning.slice()
         root.learned = all
       }
+      if (ticks % 60 === 0) root.keepLearned(root.now.uid)
     }
   }
   // Where the song a mix brought in is, from the mix's own plan (-1 when it

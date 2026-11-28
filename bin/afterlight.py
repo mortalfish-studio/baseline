@@ -6463,6 +6463,34 @@ def deck_details_note(song, **fields):
         write_atomic(DECK_DETAILS, json.dumps(dict(list(details.items())[-3000:])))
 
 
+LEARNED_POINTS = 600
+
+
+def deck_learn(uid, heard):
+    """Keep what the Deck heard of a song whose shape isn't known ahead (any
+    but Beatport's): its loudness, 0-99, at 600 points over it, as the lane
+    drew it while it played. Kept with the song's details (`env`, marked
+    `learnt`), so next time the whole ribbon is there from its first second;
+    hearing it again fills in what was missed (the louder of the two at
+    each point, as a part never heard is 0). A song whose real shape is
+    known is left alone. True when something was kept."""
+    deck = deck_read()
+    song = next((x for x in [deck.get("now")] + deck["set"] + deck["played"] if x and x.get("uid") == uid), None)
+    try:
+        points = [max(0.0, min(1.0, int(v) / 99)) for v in str(heard).split(",")]
+    except ValueError:
+        return False
+    if not song or not deck_song_key(song) or len(points) != LEARNED_POINTS or not any(points):
+        return False
+    known = deck_details_read().get(deck_song_key(song), {})
+    if known.get("env") and not known.get("learnt"):
+        return False
+    before = known.get("env") if known.get("learnt") and len(known.get("env") or []) == LEARNED_POINTS else [0.0] * LEARNED_POINTS
+    env = [round(max(a, b), 2) for a, b in zip(before, points)]
+    deck_details_note(song, env=env, learnt=round(sum(1 for v in env if v > 0) / LEARNED_POINTS, 2))
+    return True
+
+
 CAMELOT_MINOR = ("Ab", "Eb", "Bb", "F", "C", "G", "D", "A", "E", "B", "F#", "Db")      # 1A … 12A
 CAMELOT_MAJOR = ("B", "F#", "Db", "Ab", "Eb", "Bb", "F", "C", "G", "D", "A", "E")      # 1B … 12B
 SAME_NOTE = {"Gb": "F#", "C#": "Db", "G#": "Ab", "D#": "Eb", "A#": "Bb", "Cb": "B", "E#": "F", "B#": "C", "Fb": "E"}
@@ -6518,9 +6546,11 @@ def deck_with_details(deck):
     # The loudness of the songs a mix can be between (playing, next, just
     # played), for the close-up of a mix.
     for song in [deck["now"]] + deck["set"][:1] + deck["played"][-1:]:
-        env = details.get(deck_song_key(song), {}).get("env") if song else None
-        if env:
-            song["env"] = env
+        known = details.get(deck_song_key(song), {}) if song else {}
+        if known.get("env"):
+            song["env"] = known["env"]
+            if known.get("learnt"):
+                song["learnt"] = known["learnt"]        # heard, not known: how much of it (the lane goes on learning it)
     before = deck["now"]
     shaped = set(deck.get("shaped") or [])
     for song in deck["set"]:
@@ -8849,6 +8879,9 @@ def deck_command(settings, args):
         deck_update(lambda d: deck_crossfade(d, args[1] == "on"))
     elif action == "sleep" and len(args) == 2:
         deck_update(lambda d: deck_sleep(d, args[1]))
+    elif action == "learn" and len(args) == 3:
+        if not deck_learn(args[1], args[2]):
+            sys.exit("Nothing kept.")
     elif action == "pin" and len(args) == 2:
         deck_update(lambda d: d.update(pinned=[u for u in d["pinned"] if u != args[1]] if args[1] in d["pinned"]
                                        else d["pinned"] + [args[1]]))

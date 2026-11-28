@@ -1965,6 +1965,29 @@ class MixTests(TempCase):
         self.assertLessEqual(plan["start"] + plan["seconds"], 305)
         self.assertIsNone(al.mix_plan(a, b, 305, 0.0, 0.0, 0.48, 0.48, style="swap", bars=0, soonest=300))   # no room at all
 
+    def test_a_heard_song_is_kept_and_filled_in(self):
+        song = {"uid": "u1", "service": "ytmusic", "video": "abc", "title": "T", "artist": "A"}
+        known = {"uid": "u2", "service": "beatport", "id": "9", "title": "B", "artist": "A"}
+        al.deck_update(lambda d: d.update({"now": song, "set": [known]}))
+        al.deck_details_note(known, env=[0.5] * 600)
+        first = ",".join(["50"] * 300 + ["0"] * 300)
+        self.assertTrue(al.deck_learn("u1", first))
+        got = al.deck_details_read()["yt:abc"]
+        self.assertEqual(got["learnt"], 0.5)
+        self.assertAlmostEqual(got["env"][0], 0.51, places=2)
+        self.assertEqual(got["env"][599], 0)
+        second = ",".join(["0"] * 300 + ["80"] * 300)                       # the rest, another time
+        self.assertTrue(al.deck_learn("u1", second))
+        got = al.deck_details_read()["yt:abc"]
+        self.assertEqual(got["learnt"], 1.0)
+        self.assertAlmostEqual(got["env"][0], 0.51, places=2)                # what was heard before is kept
+        self.assertFalse(al.deck_learn("u2", first))                         # a song whose real shape is known
+        self.assertEqual(al.deck_details_read()["bp:9"]["env"][0], 0.5)
+        self.assertFalse(al.deck_learn("u1", "1,2,3"))                       # not a shape
+        shown = al.deck_with_details(al.deck_read())
+        self.assertEqual(shown["now"]["learnt"], 1.0)
+        self.assertNotIn("learnt", shown["set"][0])
+
     def test_a_length_that_is_not_one_is_none(self):
         self.assertEqual(al.sane_length(429), 429)
         self.assertEqual(al.sane_length(9223372036854), 0)          # a browser's "not known yet"
