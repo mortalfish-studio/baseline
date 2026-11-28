@@ -2052,6 +2052,15 @@ class MixTests(TempCase):
         self.assertEqual(len(titles), len(set(titles)))                           # no song twice, whatever version
         self.assertEqual(len(landed["found"]), 9)
 
+    def test_a_mixed_set_leaves_out_what_cant_be_beat_matched(self):
+        songs = [{"uid": f"u{i}", "service": "beatport", "id": str(i), "title": f"S{i}", "artist": "A"} for i in range(5)]
+        details = {"bp:0": {"bpm": 124}, "bp:1": {"bpm": 122}, "bp:2": {"bpm": 106}, "bp:3": {"bpm": 122}, "bp:4": {}}
+        self.assertEqual([s["uid"] for s in al.mix_drop_outliers(songs, details)], ["u0", "u1", "u3", "u4"])
+        self.assertEqual(al.song_key("El Sueño (Original Mix)"), al.song_key("El Sueno (Extended Mix)"))
+        night = al.night_chapters([{"uid": str(i)} for i in range(30)])
+        self.assertEqual([night[i]["chapter"] for i in (0, 5, 10, 17, 18, 25, 26, 29)],
+                         ["Warm up", "Warm up", "Build", "Build", "Peak", "Peak", "Wind down", "Wind down"])
+
     def test_a_length_that_is_not_one_is_none(self):
         self.assertEqual(al.sane_length(429), 429)
         self.assertEqual(al.sane_length(9223372036854), 0)          # a browser's "not known yet"

@@ -2505,7 +2505,10 @@ def laptop_track():
 def song_key(title):
     """A title made comparable across services: no "(feat. …)", "- Remastered",
     brackets or punctuation."""
-    title = re.sub(r"\s*[(\[][^)\]]*[)\]]", "", title.lower())
+    import unicodedata
+    # Accents folded away: "El Sueño" and "El Sueno" are one song (a catalogue spells it either way).
+    title = "".join(c for c in unicodedata.normalize("NFKD", title.lower()) if unicodedata.category(c) != "Mn")
+    title = re.sub(r"\s*[(\[][^)\]]*[)\]]", "", title)
     title = re.sub(r"\s+-\s+.*$", "", title)
     return re.sub(r"[^\w]+", " ", title).strip()
 
@@ -9673,6 +9676,34 @@ def deck_build(settings, minutes, brief, start="", replace=False, seed=None, son
         deck_after_edit()
 
 
+def mix_drop_outliers(songs, details, within=0.08):
+    """A set to be beat-mixed, without the songs that can't be: one whose
+    tempo is too far from the song kept before it is left out (a judge now
+    and then lets a favourite through at 106 among 122s; better without it
+    than a mix that can't be made). The first stays; a song whose tempo
+    isn't known stays."""
+    kept = []
+    for song in songs:
+        a = details.get(deck_song_key(kept[-1]), {}).get("bpm") if kept else None
+        b = details.get(deck_song_key(song), {}).get("bpm")
+        if kept and a and b and not tempos_fit(a, b, within):
+            continue
+        kept.append(song)
+    return kept
+
+
+def night_chapters(songs):
+    """A long set's chapters by where each song falls in the whole night (its
+    legs each came with their own warm-up and wind-down): the first fifth
+    warms up, then it builds, peaks from about three fifths in, and the last
+    seventh winds down."""
+    n = max(1, len(songs))
+    for i, song in enumerate(songs):
+        at = i / n
+        song["chapter"] = CHAPTERS[0] if at < 0.18 else CHAPTERS[1] if at < 0.6 else CHAPTERS[2] if at < 0.86 else CHAPTERS[3]
+    return songs
+
+
 MIX_PATH_TEMPO = 0.06          # beat-matched comfortably: within 6% of the song before
 
 
@@ -9917,6 +9948,7 @@ def deck_prep_long(settings, minutes, brief, start="", replace=False, seed=None,
         opener = {k: v for k, v in whole[-1].items() if k not in {"from", "why", "chapter"}}
     if not whole:
         return
+    whole = night_chapters(mix_drop_outliers(whole, deck_details_read()))
     deck_build_land(whole, replace, after)
     built = {x["uid"] for x in whole}
     deck_update(lambda d: deck_tidy(d, built))
@@ -10041,6 +10073,8 @@ def deck_prep(settings, minutes, brief, start="", replace=False, seed=None, song
         if idea["e"]:
             deck_details_note(song, energy=idea["e"])
         found.append(song)
+    if service == "beatport":
+        found = mix_drop_outliers(found, deck_details_read())      # one that can't be beat-matched from the song before it: left out
     if not songs:
         if seed:
             lengths.update(deck_note_lengths([found[0]]))
