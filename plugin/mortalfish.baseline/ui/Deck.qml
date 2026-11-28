@@ -193,6 +193,51 @@ Item {
       } catch (error) {}
     }
   }
+  // A song whose loudness isn't known ahead (anything but Beatport's) draws its
+  // ribbon as it's heard: how loud it is, from the live bars, noted twice a
+  // second against where the song is, 600 points over it like the known ones.
+  // Kept while the Deck is open, so a song played again shows what was heard.
+  property var learned: ({})
+  property var learning: []
+  property string learningUid: ""
+  property int learnedAt: -1
+  readonly property var blankEnv: Array(600).fill(0)
+  function envOf(song) {
+    if (!song) return []
+    if ((song.env || []).length > 1) return song.env
+    return learned[song.uid] || blankEnv
+  }
+  Timer {
+    interval: 500; repeat: true
+    running: root.seen && root.deck.playing && root.pos.playing !== false && !!root.now && (root.now.env || []).length < 2 && !root.inSonos
+    property int ticks: 0
+    onTriggered: {
+      const viz = root.stageOn ? stageViz : deckViz
+      const levels = viz ? (viz.levels || []) : []
+      const len = Math.max(1, root.pos.length || root.lengthOf(root.now))
+      if (!levels.length || root.pos.uid !== root.now.uid) return
+      if (root.learningUid !== root.now.uid) {
+        root.learningUid = root.now.uid
+        root.learning = (root.learned[root.now.uid] || root.blankEnv).slice()
+        root.learnedAt = -1
+      }
+      let sum = 0
+      for (let i = 0; i < levels.length; i += 1) sum += levels[i]
+      const loud = Math.min(1, 0.08 + sum / levels.length * 1.6)
+      const at = Math.max(0, Math.min(599, Math.floor(root.shownTime / len * 599)))
+      // Carried over the points since the last note (a long song has more seconds than points; a short one fewer).
+      const from = root.learnedAt >= 0 && at - root.learnedAt >= 0 && at - root.learnedAt < 6 ? root.learnedAt : at
+      for (let i = from; i <= at; i += 1) root.learning[i] = Math.max(i === at && from !== at ? 0 : root.learning[i], loud)
+      root.learnedAt = at
+      // Shown once a second (the lane repaints its strip each time).
+      ticks += 1
+      if (ticks % 2 === 0) {
+        const all = Object.assign({}, root.learned)
+        all[root.now.uid] = root.learning.slice()
+        root.learned = all
+      }
+    }
+  }
   // Where the song a mix brought in is, from the mix's own plan (-1 when it
   // didn't come from one): the watcher reports the old song for a moment after
   // the takeover, and the clock shouldn't show its time under the new title.
@@ -962,9 +1007,9 @@ Item {
   function view(name) {
     stageOn = name === "stage"
     guestsOpen = name === "requests"
-    autodjOpen = name === "autodj"
-    shapeOpen = false
-    mixOpen = name === "mix"
+    autodjOpen = name === "autodj" || name === "songs"
+    shapeOpen = name === "order"
+    mixOpen = name === "mix" || name === "joins"
     qrBig = false
   }
   property bool qrBig: false
@@ -2267,8 +2312,9 @@ Item {
                   Layout.fillWidth: true
                   Layout.topMargin: 10
                   readonly property bool held: !!root.zoomHeld && (root.zoomHeld.a.env || []).length > 1 && (root.zoomHeld.b.env || []).length > 1
-                  readonly property bool on: root.deck.mixView !== "stacked" && root.deck.mixView !== "split"
-                                             && ((!!root.now && (root.now.env || []).length > 1) || held)
+                  // Every song gets the lane: one whose shape is known (Beatport's) shows it
+                  // all; any other draws itself as it's heard (root.learned).
+                  readonly property bool on: root.deck.mixView !== "stacked" && root.deck.mixView !== "split" && (!!root.now || held)
                   visible: on
                   implicitHeight: 102
                   property real zoom: root.mixClose && held ? 1 : 0
@@ -2286,6 +2332,7 @@ Item {
                     // Under the wave, in a strip of its own: the sound, live.
                     anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
                     height: 32
+                    id: deckViz
                     readonly property bool wanted: oneDeck.on && root.deck.playing
                     visible: opacity > 0.01
                     opacity: wanted ? 0.6 : 0
@@ -2300,7 +2347,7 @@ Item {
                     anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
                     height: 64
                     visible: !oneDeck.live
-                    env: root.now ? (root.now.env || []) : []
+                    env: root.envOf(root.now)
                     len: Math.max(1, root.pos.length || root.lengthOf(root.now))
                     time: root.shownTime
                     playing: root.seen && !root.stageOn && root.deck.playing && root.pos.playing !== false
@@ -2318,7 +2365,7 @@ Item {
                     anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
                     height: 64
                     visible: oneDeck.live
-                    env: root.now ? (root.now.env || []) : []
+                    env: root.envOf(root.now)
                     len: Math.max(1, root.pos.length || root.lengthOf(root.now))
                     time: root.shownTime
                     playing: root.deck.playing && root.pos.playing !== false
@@ -2683,18 +2730,12 @@ Item {
             DeckPanel {
               Layout.fillWidth: true
               open: root.shapeOpen
-              glyph: "󰘶"; title: strings.t("deck.shape"); subtitle: strings.t("deck.shapeAbout")
+              glyph: "󰘶"; title: strings.t("deck.jobOrder"); subtitle: strings.t("deck.shapeAbout")
               tone: root.amber; ink: root.ink
               onClosed: root.shapeOpen = false
               Flow {
                 Layout.fillWidth: true
                 spacing: 8
-                // First, when songs don't flow: put just those right (the rest stay put).
-                DjChip {
-                  visible: root.bumps > 0 && (root.deck.smoothed || []).join() !== (root.deck.set || []).map(s => s.uid).join()
-                  glyph: "󰘖"; text: strings.tn("deck.smoothIt", root.bumps).arg(root.bumps)
-                  onTapped: { root.run(["deck", "shape", "bumps"]); root.shapeOpen = false }
-                }
                 Repeater {
                   model: root.shapes
                   delegate: DjChip {
@@ -2713,7 +2754,7 @@ Item {
             DeckPanel {
               Layout.fillWidth: true
               open: root.autodjOpen
-              glyph: "∞"; title: strings.t("deck.autodj"); subtitle: strings.t("deck.autodjAbout")
+              glyph: "∞"; title: strings.t("deck.jobSongs") + "  ·  " + strings.t("deck.autodj"); subtitle: strings.t("deck.autodjAbout")
               tone: root.amber; ink: root.ink
               switchable: true; on: !!root.deck.autodj
               onToggled: {
@@ -2852,7 +2893,7 @@ Item {
             DeckPanel {
               Layout.fillWidth: true
               open: root.mixOpen
-              glyph: "󰘭"; title: strings.t("deck.mixes")
+              glyph: "󰘭"; title: strings.t("deck.jobJoins") + "  ·  " + strings.t("deck.mixes")
               subtitle: root.canMix ? strings.t("deck.mixIntro") : strings.t("deck.mixIntroNone")
               tone: root.teal; ink: root.ink
               switchable: root.canMix; on: root.mixing
@@ -4447,7 +4488,7 @@ Item {
               WaveScroll {
                 anchors.fill: parent
                 visible: !stageWave.live
-                env: root.now ? (root.now.env || []) : []
+                env: root.envOf(root.now)
                 len: Math.max(1, root.pos.length || root.lengthOf(root.now))
                 time: root.shownTime
                 playing: stageView.visible && root.deck.playing && root.pos.playing !== false
@@ -4466,7 +4507,7 @@ Item {
               anchors.fill: parent
               visible: stageWave.live
               wide: 75
-              env: root.now ? (root.now.env || []) : []
+              env: root.envOf(root.now)
               len: Math.max(1, root.pos.length || root.lengthOf(root.now))
               time: root.shownTime
               playing: stageView.visible && root.deck.playing && root.pos.playing !== false
