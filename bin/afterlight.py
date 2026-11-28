@@ -9881,9 +9881,57 @@ def agent_stop(agent):
                 pass
 
 
-def deck_prep(settings, minutes, brief, start="", replace=False, seed=None, songs=0, after=False):
+PREP_LEG_MINUTES = 60          # a long set from Beatport is built an hour at a time
+PREP_LEG_FROM = 80             # ...when it's longer than this
+
+
+def deck_prep_long(settings, minutes, brief, start="", replace=False, seed=None, after=False):
+    """A long set to be beat-mixed, built in legs: the judge keeps an order
+    that mixes by having more candidates than it needs, and there are only
+    so many for one question. So each leg is about an hour, grown from the
+    last song of the one before (which opens it, already chosen), told
+    where in the night it falls, and never repeating a song; the legs land
+    together, as one set."""
+    legs = max(2, round(minutes / PREP_LEG_MINUTES))
+    each = round(minutes / legs)
+    whole, opener = [], seed
+    for leg in range(legs):
+        phase = ("This is the first part of a longer night: ease in and build, and end still rising, not winding down. "
+                 if leg == 0 else
+                 "This is the last part of a longer night: carry on from where it is, peak, then wind down to the end. "
+                 if leg == legs - 1 else
+                 "This is a middle part of a longer night: carry on from where it is and keep the floor moving; don't "
+                 "ease in or wind down. ")
+        found = deck_prep(settings, each, brief, start if leg == 0 else "", replace, opener, land=False,
+                          avoid={song_key(x["title"]) for x in whole}, phase=phase)
+        if not found:
+            break
+        # Each later leg comes back opening with the song it grew from: that one's
+        # already in. And no song twice, whatever version: by its name, and by
+        # the track itself.
+        have = {song_key(x["title"]) for x in whole} | {deck_song_key(x) for x in whole}
+        for song in (found if not whole or not opener else found[1:]):
+            if song_key(song["title"]) not in have and deck_song_key(song) not in have:
+                whole.append(song)
+                have |= {song_key(song["title"]), deck_song_key(song)}
+        opener = {k: v for k, v in whole[-1].items() if k not in {"from", "why", "chapter"}}
+    if not whole:
+        return
+    deck_build_land(whole, replace, after)
+    built = {x["uid"] for x in whole}
+    deck_update(lambda d: deck_tidy(d, built))
+    deck_after_edit()
+
+
+def deck_prep(settings, minutes, brief, start="", replace=False, seed=None, songs=0, after=False, land=True, avoid=(),
+              phase=""):
     """Build a set the thorough way (deck build … --deep): scouts, the
-    catalogue, then the judge."""
+    catalogue, then the judge. With land False the set is handed back, not
+    put in the Deck (deck_prep_long builds a long one in legs); `avoid` is
+    songs not to use again, and `phase` says where in a longer night this
+    part falls."""
+    if land and not songs and minutes >= PREP_LEG_FROM and (settings.get("music") or {}).get("service") == "beatport":
+        return deck_prep_long(settings, minutes, brief, start, replace, seed, after)
     from concurrent.futures import ThreadPoolExecutor
     if not agent_for("scout") or not agent_for("judge"):
         sys.exit("Prep needs an agent: Grok, Claude or Codex (omarchy agent account add).")
@@ -9899,7 +9947,8 @@ def deck_prep(settings, minutes, brief, start="", replace=False, seed=None, song
     base = (f"The set is {size}, for: «{brief}». "
             + (f"It starts with «{start}». " if start else "")
             + (f"It opens with «{deck_seed_words(seed)}», already chosen: don't list it; stay near its sound, era, "
-               "tempo and key. " if seed else ""))
+               "tempo and key. " if seed else "")
+            + phase)
     angles = list(SCOUT_ANGLES)
     agents = scout_agents(len(angles))
     names = sorted({AGENT_NAMES[a] for a in agents})
@@ -9938,7 +9987,7 @@ def deck_prep(settings, minutes, brief, start="", replace=False, seed=None, song
         return
     service = (settings.get("music") or {}).get("service", "ytmusic")
     deck = deck_read()               # not what's playing, nor (unless it's replaced) what's in the set
-    seen = {song_key(s["title"]) for s in ([deck["now"]] if deck.get("now") else []) + ([] if replace else deck["set"])}
+    seen = {song_key(s["title"]) for s in ([deck["now"]] if deck.get("now") else []) + ([] if replace else deck["set"])} | set(avoid)
     if seed:
         seen.add(song_key(seed["title"]))
     real = []
@@ -10000,13 +10049,16 @@ def deck_prep(settings, minutes, brief, start="", replace=False, seed=None, song
         picked = {n for n, _, _ in picks}
         spare = [{**items[n], "why": real[n][0]["w"], "from": "✦ " + brief[:50]}
                  for n in range(len(real)) if n not in picked]
-        found = deck_build_top_up(found, minutes, service, brief, {song_key(s["title"]) for s in found}, spare=spare)
+        found = deck_build_top_up(found, minutes, service, brief, {song_key(s["title"]) for s in found} | set(avoid),
+                                  spare=[x for x in spare if song_key(x["title"]) not in avoid])
     kept = {s["uid"] for s in found}
     for scout in report["scouts"]:
         scout["kept"] = sum(1 for n, _, _ in picks if items[n]["uid"] in kept and scout["angle"] in real[n][0]["by"])
     report["agreed"] = agreed
     report["pool"] = len(ideas)
     write_atomic(DECK_PREP, json.dumps(report) + "\n")
+    if not land:
+        return found
     deck_build_land(found, replace, after)
     if service == "beatport":
         # Ready to mix: a tempo jump the judge let through among the new songs is put right (only those move).

@@ -14,6 +14,7 @@ Rectangle {
   property bool solid: false            // the main action of its row: filled, so it's found at a glance
   property real minWidth: 0             // room kept for its longest label, so its neighbours never shift
   property bool quiet: false            // no box, no capitals: a sign and a word, its edge shown only on hover
+  property bool caps: true              // its word in spaced capitals (the panels' way); false: as written (the Deck's)
   signal clicked()
   implicitWidth: Math.max(minWidth, row.implicitWidth + Style.space(16))
   implicitHeight: row.implicitHeight + Style.space(9)
@@ -33,10 +34,11 @@ Rectangle {
     Label { visible: action.icon !== ""; text: action.icon; color: action.tone; font.family: "Iosevka Nerd Font Propo" }
     Label {
       visible: action.text !== ""
-      text: action.quiet ? action.text : action.text.toUpperCase()
+      readonly property bool plain: action.quiet || !action.caps
+      text: plain ? action.text : action.text.toUpperCase()
       color: action.tone
-      font.pixelSize: action.quiet ? Style.font.caption + 1 : Style.font.caption
-      font.letterSpacing: action.quiet ? 0 : Style.space(1)
+      font.pixelSize: plain ? Style.font.caption + 1 : Style.font.caption
+      font.letterSpacing: plain ? 0 : Style.space(1)
       font.bold: action.solid
     }
   }

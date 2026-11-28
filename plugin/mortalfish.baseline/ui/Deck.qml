@@ -1236,7 +1236,7 @@ Item {
             onTapped: root.agentsOpen = !root.agentsOpen
           }
           // Party: the stage, guests' requests, the lock.
-          ActionButton {
+          ActionButton { caps: false;
             quiet: true
             icon: "󰐯"
             text: strings.t("deck.stage")
@@ -1244,14 +1244,14 @@ Item {
             enabled: !!root.now
             onClicked: root.stageOn = true
           }
-          ActionButton {
+          ActionButton { caps: false;
             quiet: true
             icon: "󰄜"
             text: root.requests.length ? strings.tn("deck.requestsCount", root.requests.length).arg(root.requests.length) : strings.t("deck.guests")
             tone: root.guests || root.requests.length ? root.amber : root.teal
             onClicked: root.guestsOpen = !root.guestsOpen
           }
-          ActionButton {
+          ActionButton { caps: false;
             quiet: true
             id: lockButton
             icon: root.locked ? "󰌾" : "󰍁"
@@ -1266,7 +1266,7 @@ Item {
             }
             Timer { id: unlockTimer; interval: 1000; onTriggered: { root.unlockHeld = 0; root.run(["deck", "lock", "off"]) } }
           }
-          ActionButton {
+          ActionButton { caps: false;
             quiet: true
             visible: root.popped
             icon: "⤓"
@@ -1778,7 +1778,7 @@ Item {
                     HoverHandler { onHoveredChanged: root.hint(deepChip, strings.t("deck.buildDeepTip"), hovered) }
                   }
                   Item { Layout.fillWidth: true }
-                  ActionButton {
+                  ActionButton { caps: false;
                     icon: "✦"
                     solid: true
                     text: strings.t("deck.buildGo")
@@ -3123,7 +3123,7 @@ Item {
                       opacity: 0.4
                     }
                   }
-                  ActionButton {
+                  ActionButton { caps: false;
                     id: saveGo
                     visible: root.saving
                     icon: "󰆓"; text: strings.t("deck.save")
@@ -3254,7 +3254,8 @@ Item {
                     }
                   }
                   Rectangle {
-                    visible: root.runningLow
+                    // (Not over an empty set: the words in the middle say that already.)
+                    visible: root.runningLow && (root.deck.set || []).length > 0
                     // As wide as the songs above it, its words starting where their names do.
                     width: parent.width
                     height: 46
@@ -3933,7 +3934,7 @@ Item {
             Layout.fillWidth: true
             Label { text: strings.t("deck.playIn").toUpperCase(); font.pixelSize: Style.font.caption; font.letterSpacing: 2; opacity: 0.55 }
             Item { Layout.fillWidth: true }
-            ActionButton {
+            ActionButton { caps: false;
               quiet: true
               visible: root.inSonos && root.otherRooms.some(r => !r.busy)
               icon: "󰇧"
@@ -4449,9 +4450,9 @@ Item {
                 Layout.topMargin: 14
                 spacing: 12
                 // Each finds songs from tonight (about a minute), then plays on.
-                ActionButton { icon: "✦"; text: root.djBusy ? strings.t("deck.autodjWorking") : strings.t("deck.fill")
+                ActionButton { caps: false; icon: "✦"; text: root.djBusy ? strings.t("deck.autodjWorking") : strings.t("deck.fill")
                                onClicked: if (!root.djBusy) { root.run(["deck", "fill"]); root.run(["deck", "play"]) } }
-                ActionButton { icon: "∞"; text: strings.t("deck.autodj"); tone: root.deck.autodj ? root.amber : root.teal
+                ActionButton { caps: false; icon: "∞"; text: strings.t("deck.autodj"); tone: root.deck.autodj ? root.amber : root.teal
                                onClicked: if (!root.djBusy) { root.run(["deck", "autodj", "on"]); root.run(["deck", "fill", "--auto"]); root.run(["deck", "play"]) } }
               }
             }
@@ -4540,7 +4541,6 @@ Item {
                 bandSeconds: root.bandSeconds
                 bandSwap: root.bandSwap
                 wide: 75
-                hint: root.laneHint
                 outColor: root.amber; inColor: root.teal; ink: root.ink
               }
             DeckWave {
@@ -4662,6 +4662,9 @@ Item {
         // The sound, across the bottom.
         DeckVisualizer {
           id: stageViz
+          // Paused, it rests: there, but not lit up like something stuck.
+          opacity: root.deck.playing ? 1 : 0.35
+          Behavior on opacity { NumberAnimation { duration: Style.duration(600); easing.type: Easing.OutCubic } }
           anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
           anchors.leftMargin: 64; anchors.rightMargin: stageQr.visible ? stageQr.width + 96 : 64
           anchors.bottomMargin: 150
@@ -5339,7 +5342,7 @@ Item {
             text: root.guests ? root.guests.url.replace(/\/[^\/]*$/, "/…") : ""
             font.pixelSize: Style.font.caption; opacity: 0.5
           }
-          ActionButton {
+          ActionButton { caps: false;
             Layout.alignment: Qt.AlignHCenter
             visible: !root.locked || !root.guests
             icon: root.guests ? "󰅖" : "󰐲"

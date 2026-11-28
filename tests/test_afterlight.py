@@ -2028,6 +2028,30 @@ class MixTests(TempCase):
         self.assertIn("beat-mixed", ask)
         self.assertNotIn("beat-mixed", al.deck_prep_judge_ask("A party.", 2, real, [300, 200], 0))
 
+    def test_a_long_beatport_set_is_built_in_legs_with_no_song_twice(self):
+        calls = []
+        def leg(settings, minutes, brief, start="", replace=False, seed=None, songs=0, after=False, land=True, avoid=(), phase=""):
+            n = len(calls)
+            calls.append({"minutes": minutes, "seed": seed, "avoid": set(avoid), "phase": phase, "land": land})
+            mine = [{"uid": f"l{n}s{i}", "service": "beatport", "id": str(n * 10 + i), "title": f"Song {n}-{i} (Extended Mix)", "artist": "A"}
+                    for i in range(3)]
+            again = {"uid": f"l{n}dup", "service": "beatport", "id": "999", "title": "Song 0-1 (Radio Edit)", "artist": "A"}   # an earlier song, another version
+            return ([{**seed, "why": "your pick"}] if seed else []) + mine + ([again] if n else [])
+        landed = {}
+        with mock.patch.object(al, "deck_prep", leg), \
+             mock.patch.object(al, "deck_build_land", lambda found, replace, after=False: landed.update(found=found)), \
+             mock.patch.object(al, "deck_update", lambda fn: None), mock.patch.object(al, "deck_after_edit", lambda: None):
+            al.deck_prep_long({"music": {"service": "beatport"}}, 180, "a party")
+        self.assertEqual(len(calls), 3)                                           # three hours: three legs
+        self.assertTrue(all(c["minutes"] == 60 and not c["land"] for c in calls))
+        self.assertIsNone(calls[0]["seed"])
+        self.assertEqual(calls[1]["seed"]["uid"], "l0s2")                         # each grows from the last song before it
+        self.assertIn(al.song_key("Song 0-0 (Extended Mix)"), calls[1]["avoid"])   # and is told what's taken
+        self.assertIn("first part", calls[0]["phase"]); self.assertIn("middle part", calls[1]["phase"]); self.assertIn("last part", calls[2]["phase"])
+        titles = [al.song_key(x["title"]) for x in landed["found"]]
+        self.assertEqual(len(titles), len(set(titles)))                           # no song twice, whatever version
+        self.assertEqual(len(landed["found"]), 9)
+
     def test_a_length_that_is_not_one_is_none(self):
         self.assertEqual(al.sane_length(429), 429)
         self.assertEqual(al.sane_length(9223372036854), 0)          # a browser's "not known yet"
