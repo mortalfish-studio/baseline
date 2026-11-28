@@ -2239,6 +2239,19 @@ Item {
                         opacity: 0.6
                         elide: Text.ElideRight
                       }
+                      // A guest's request playing: who asked, and what they wrote, in the line's free room.
+                      Label {
+                        visible: !!root.now && (root.now.by || "") !== ""
+                        anchors.baseline: artistLine.baseline
+                        width: Math.max(0, Math.min(implicitWidth, parent.width - artistLine.width - (versionLine.visible ? versionLine.width + 10 : 0) - 20))
+                        textFormat: Text.PlainText
+                        text: root.now && root.now.by ? "󰄜  " + strings.t("deck.requestedBy").arg(root.now.by)
+                              + ((root.now.note || "") !== "" ? "  ·  “" + root.now.note + "”" : "") : ""
+                        font.family: "Iosevka Nerd Font Propo"
+                        font.pixelSize: Style.font.caption
+                        color: root.teal
+                        elide: Text.ElideRight
+                      }
                     }
                   }
                   // The clock, as a deck shows it: where it is, then what's left.
