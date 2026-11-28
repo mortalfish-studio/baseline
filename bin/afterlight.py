@@ -9065,7 +9065,12 @@ def deck_command(settings, args):
                  and args[i - 1] not in {"--start", "--seed"}]
         if not words and not seed:
             sys.exit("Say what the set is for, or give it a song to start from (--seed).")
-        build = deck_prep if "--deep" in args else deck_build
+        # From Beatport a set is always built the thorough way: it's going to be
+        # beat-mixed, and only the judge, shown every candidate's real tempo and
+        # key, puts it in an order that mixes (the quick way left most joins
+        # clashing in key; this way none).
+        beatport = (settings.get("music") or {}).get("service") == "beatport"
+        build = deck_prep if "--deep" in args or beatport else deck_build
         # The number is minutes, or with --songs, how many songs.
         by_songs = "--songs" in args
         build(settings, 0 if by_songs else int(args[1]), " ".join(words), value("--start"), replace="--replace" in args,
@@ -9611,6 +9616,9 @@ def deck_build(settings, minutes, brief, start="", replace=False, seed=None, son
              "services. In each 'w', say its job in the set in a few words (opener, builds, peak, cool-down…).")
     service = (settings.get("music") or {}).get("service", "ytmusic")
     if service == "beatport":
+        # Twice the candidates: their real keys and tempos are only known once
+        # they're found, and a path that mixes needs songs to choose between.
+        ask_for = min(60, max(ask_for, count * 2 + 2))
         # From Beatport the set is beat-mixed, song into song: built for that.
         ask += (" This set will be DJ-mixed on two decks, each song beat-matched into the next: choose dance tracks "
                 "sold on Beatport (club releases with an extended or original mix, not pop radio songs), keep each "
@@ -9625,7 +9633,8 @@ def deck_build(settings, minutes, brief, start="", replace=False, seed=None, son
         seen.discard(song_key(seed["title"]))
         found.append({**seed, "from": "✦ " + brief[:50], "why": "your pick"})
         seen.add(song_key(seed["title"]))
-    room = (songs + (1 if seed else 0)) if songs else ask_for + 1     # by length: all that's found, fitted after
+    # By length: all that's found, fitted after. From Beatport, all that's found too: the path picks.
+    room = (songs + (1 if seed else 0)) if songs and service != "beatport" else ask_for + 1
     for idea, match in find_songs(service, ideas["songs"]):
         if match and song_key(match["title"]) not in seen and len(found) < room:
             seen.add(song_key(match["title"]))
@@ -9641,6 +9650,16 @@ def deck_build(settings, minutes, brief, start="", replace=False, seed=None, son
     if len(found) <= (1 if seed else 0):
         toast(f"{AGENT_NAMES[agent_for('fast')]} couldn't build that set", "Try saying more about the mood or the music", glyph="󰀦")
         return
+    if service == "beatport":
+        # In an order that mixes: each song in a key and at a tempo that fits the
+        # one before, as near the agent's own order (its build, peak and
+        # wind-down) as that allows. The ones that fit nowhere end up last,
+        # where the fitting to length drops them first.
+        theirs = {song["uid"]: match for song, match in zip(found[1:] if seed else found, matches)}
+        found = mix_path(found, deck_details_read())
+        if songs:
+            found = found[:songs + (1 if seed else 0)]          # a number of songs was asked for: the best-fitting ones
+        matches = [theirs[song["uid"]] for song in (found[1:] if seed else found) if song["uid"] in theirs]
     found = deck_build_fit(found, matches, minutes, songs, seed)
     if not songs:
         found = deck_build_top_up(found, minutes, service, brief, seen)
@@ -9652,6 +9671,33 @@ def deck_build(settings, minutes, brief, start="", replace=False, seed=None, son
         built = {s["uid"] for s in found}
         deck_update(lambda d: deck_tidy(d, built))
         deck_after_edit()
+
+
+MIX_PATH_TEMPO = 0.06          # beat-matched comfortably: within 6% of the song before
+
+
+def mix_path(songs, details):
+    """Songs put in an order that mixes, the first one staying first: each
+    next song is the one that best follows the last (a tempo within 6% counts
+    most, then a key that mixes, then being near where it stood, so the set
+    keeps its shape). Songs whose key or tempo aren't known go by their
+    place alone."""
+    if len(songs) < 3:
+        return list(songs)
+    known = lambda s: details.get(deck_song_key(s), {})
+    place = {s["uid"]: i for i, s in enumerate(songs)}
+    out, rest = [songs[0]], list(songs[1:])
+    while rest:
+        last, at = known(out[-1]), len(out)
+        def cost(s):
+            d = known(s)
+            jump = 0 if not (last.get("bpm") and d.get("bpm")) or tempos_fit(last["bpm"], d["bpm"], MIX_PATH_TEMPO) else 1
+            clash = 0 if not (last.get("key") and d.get("key")) or keys_fit(last["key"], d["key"]) else 1
+            return jump * 3 + clash + abs(place[s["uid"]] - at) / len(songs) * 1.5
+        best = min(rest, key=cost)
+        out.append(best)
+        rest.remove(best)
+    return out
 
 
 def deck_build_fit(found, matches, minutes, songs, seed):
@@ -9778,14 +9824,21 @@ def deck_prep_pool(answers):
     return sorted(pool.values(), key=lambda i: -len(i["by"]))
 
 
-def deck_prep_judge_ask(base, count, songs, seconds=None, minutes=0):
+def deck_prep_judge_ask(base, count, songs, seconds=None, minutes=0, mixed=False):
+    """The judge's question: the candidates that are really there, each with
+    what's known of it. A catalogue's own tempo and key (Beatport gives
+    them) are shown as they are; a scout's guess is marked as one. With
+    `mixed`, the set will be beat-mixed on two decks, and the judge orders it
+    for that."""
     lines = []
     for n, (idea, song) in enumerate(songs, 1):
         notes = [f"named by {', '.join(idea['by'])}"]
         if seconds and seconds[n - 1]:
             notes.append(f"{seconds[n - 1] // 60}:{seconds[n - 1] % 60:02d}")
-        notes += [f"~{round(idea['b'])} BPM"] if idea["b"] else []
-        notes += [idea["k"]] if idea["k"] else []
+        real_bpm = song.get("bpm") if isinstance(song.get("bpm"), (int, float)) and song.get("bpm") > 0 else None
+        real_key = song.get("key") if camelot_ok(song.get("key")) else None
+        notes += [f"{round(real_bpm)} BPM"] if real_bpm else [f"~{round(idea['b'])} BPM (a guess)"] if idea["b"] else []
+        notes += [f"key {real_key}"] if real_key else [f"key {idea['k']} (a guess)"] if idea["k"] else []
         notes += [f"energy {idea['e']}"] if idea["e"] else []
         lines.append(f"{n}. {song['title']} — {str(song.get('subtitle', '')).split(' • ')[0] or idea['a']} "
                      f"({'; '.join(notes)})")
@@ -9794,7 +9847,13 @@ def deck_prep_judge_ask(base, count, songs, seconds=None, minutes=0):
             + (f"songs that together last about {minutes} minutes (lengths given)" if minutes else f"{count} of these songs")
             + " and put them in play order: ease in, build, peak around two thirds "
             "of the way, then wind down; neighbouring songs compatible in tempo and key; no artist twice in a row. "
-            "Songs several scouts named are promising but not automatically in: judge the fit. Candidates:\n"
+            + ("This set will be beat-mixed on two decks, each song blended into the next, so its order has to mix: "
+               "the tempos and keys given are the real ones (Camelot wheel). Each song should be within about 6% of "
+               "the tempo of the one before, and in a key that mixes with it: the same key, one step round the wheel "
+               "(8A with 7A or 9A), or its relative (8A with 8B). Choose and order the songs to keep to that all the "
+               "way through, moving round the wheel a step at a time; leave out a good song rather than break it. "
+               if mixed else "")
+            + "Songs several scouts named are promising but not automatically in: judge the fit. Candidates:\n"
             + "\n".join(lines)
             + '\nReply with ONLY compact JSON: {"set":[{"n":3,"c":"Warm up","w":"its job, max 30 chars"}],'
               '"note":"one sentence on the set"} where "c" is one of "Warm up", "Build", "Peak", "Wind down".')
@@ -9901,12 +9960,12 @@ def deck_prep(settings, minutes, brief, start="", replace=False, seed=None, song
     judge = agent_for("judge")
     started = time.time()
     secs = [lengths.get(item["uid"], 0) for item in items]
-    verdict = agent_ask(deck_prep_judge_ask(base, count, real, secs, 0 if songs else minutes), tier="judge",
+    verdict = agent_ask(deck_prep_judge_ask(base, count, real, secs, 0 if songs else minutes, mixed=service == "beatport"), tier="judge",
                         job="judging", timeout=240)
     if not (isinstance(verdict, dict) and verdict.get("set")) and agent_for("fast"):
         # The judge didn't answer in time: the quick model judges instead.
         judge = agent_for("fast")
-        verdict = agent_ask(deck_prep_judge_ask(base, count, real, secs, 0 if songs else minutes), tier="fast",
+        verdict = agent_ask(deck_prep_judge_ask(base, count, real, secs, 0 if songs else minutes, mixed=service == "beatport"), tier="fast",
                             job="judging", timeout=120)
         report["judge"]["stoodIn"] = True
     picks = []
@@ -9949,6 +10008,11 @@ def deck_prep(settings, minutes, brief, start="", replace=False, seed=None, song
     report["pool"] = len(ideas)
     write_atomic(DECK_PREP, json.dumps(report) + "\n")
     deck_build_land(found, replace, after)
+    if service == "beatport":
+        # Ready to mix: a tempo jump the judge let through among the new songs is put right (only those move).
+        built = {x["uid"] for x in found}
+        deck_update(lambda d: deck_tidy(d, built))
+        deck_after_edit()
 
 
 def deck_room_has(deck, room):

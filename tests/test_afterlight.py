@@ -2002,6 +2002,32 @@ class MixTests(TempCase):
             (idea, match), = al.find_songs("beatport", [{"t": "Cola", "a": "CamelPhat"}])
         self.assertEqual(match["id"], "2")
 
+    def test_a_beatport_build_is_put_in_an_order_that_mixes(self):
+        keys = ["4A", "10A", "1A", "5A", "4B", "9A", "3A", "4A"]
+        bpms = [125, 120, 121, 126, 124, 150, 123, 125]
+        songs = [{"uid": f"u{i}", "service": "beatport", "id": str(100 + i), "title": f"S{i}", "artist": "A"} for i in range(8)]
+        details = {f"bp:{100 + i}": {"key": keys[i], "bpm": bpms[i]} for i in range(8)}
+        def clashes(order):
+            d = [details[al.deck_song_key(s)] for s in order]
+            return sum(1 for a, b in zip(d, d[1:]) if not al.keys_fit(a["key"], b["key"]))
+        out = al.mix_path(songs, details)
+        self.assertEqual(out[0]["uid"], "u0")                                   # the first stays first
+        self.assertEqual({s["uid"] for s in out}, {s["uid"] for s in songs})    # nothing lost, nothing twice
+        self.assertLess(clashes(out), clashes(songs))
+        self.assertEqual(out[-1]["uid"], "u5")                                  # the one far off in tempo ends up last
+        self.assertEqual(al.mix_path(songs[:2], details), songs[:2])
+
+    def test_the_judge_is_shown_real_tempos_and_keys(self):
+        idea = {"t": "Cola", "a": "CamelPhat", "by": ["digger"], "b": 118, "k": "2B", "e": 6, "w": "builds"}
+        real = [(idea, {"title": "Cola (Extended Mix)", "subtitle": "CamelPhat • Defected", "bpm": 125, "key": "4A"}),
+                (idea, {"title": "Other", "subtitle": "Someone • Label"})]
+        ask = al.deck_prep_judge_ask("A party.", 2, real, [300, 200], 0, mixed=True)
+        self.assertIn("125 BPM; key 4A", ask)                    # the catalogue's own, as they are
+        self.assertNotIn("118 BPM; key 2B", ask.split("\n2. ")[0])
+        self.assertIn("~118 BPM (a guess); key 2B (a guess)", ask)   # the other song: only the scout's guess
+        self.assertIn("beat-mixed", ask)
+        self.assertNotIn("beat-mixed", al.deck_prep_judge_ask("A party.", 2, real, [300, 200], 0))
+
     def test_a_length_that_is_not_one_is_none(self):
         self.assertEqual(al.sane_length(429), 429)
         self.assertEqual(al.sane_length(9223372036854), 0)          # a browser's "not known yet"
