@@ -2100,6 +2100,12 @@ class MixTests(TempCase):
         with mock.patch.object(al, "toast", lambda *a, **k: None), mock.patch.object(al, "deck_after_edit", lambda: None):
             al.deck_pass_over(song)
         self.assertEqual([x["uid"] for x in al.deck_read()["set"]], ["p2"])
+        more = [{"uid": f"q{i}", "service": "beatport", "id": str(50 + i), "title": f"Q{i}", "artist": "A"} for i in range(3)]
+        al.deck_update(lambda d: d.update({"set": more}))
+        al.deck_details_note(more[1], preview=True); al.deck_details_note(more[0], preview=False)
+        with mock.patch.object(al, "toast", lambda *a, **k: None), mock.patch.object(al, "deck_after_edit", lambda: None):
+            self.assertEqual([x["uid"] for x in al.deck_drop_previews()], ["q1"])
+        self.assertEqual([x["uid"] for x in al.deck_read()["set"]], ["q0", "q2"])
 
     def test_a_reordered_set_has_no_scattered_chapters(self):
         def made():

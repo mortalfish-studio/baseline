@@ -5933,6 +5933,28 @@ def mix_log(*parts):
         pass
 
 
+def deck_drop_previews():
+    """Songs still to come that Beatport only previews here (found as their
+    details came in) are taken out of the set before their turn, with one
+    note saying how many: each would play two minutes and stop."""
+    known = deck_details_read()
+    gone = []
+    def drop(d):
+        coming = deck_mix_coming(d)
+        for song in list(d["set"]):
+            if song.get("service") == "beatport" and known.get(deck_song_key(song), {}).get("preview") \
+                    and not (coming and coming["uid"] == song["uid"]):
+                d["set"].remove(song)
+                gone.append(song)
+    deck_update(drop)
+    if gone:
+        deck_after_edit()
+        names = ", ".join(x.get("title", "") for x in gone[:3]) + (f" and {len(gone) - 3} more" if len(gone) > 3 else "")
+        toast(f"Left out {len(gone)} song{'s' if len(gone) != 1 else ''}: only a preview plays here",
+              f"{names} · Beatport doesn't stream {'them' if len(gone) != 1 else 'it'} in this country", glyph="󰒭")
+    return gone
+
+
 def deck_pass_over(song):
     """A song that can't be played in full here (Beatport only gives its
     preview) is taken out of what's to come, and said so; the set carries
@@ -6892,9 +6914,10 @@ def deck_details_fill():
         # waveform, from the song's own track page.
         for song in [s for s in songs if s.get("service") == "beatport" and s.get("id")][:20]:
             had = deck_details_read().get(deck_song_key(song), {})
-            if song.get("thumb") and "wave" in had and "env" in had:
+            checked = "preview" in had          # whether Beatport streams it here: asked once per song
+            if song.get("thumb") and "wave" in had and "env" in had and checked:
                 continue
-            if song.get("thumb") and had.get("wave") and "env" not in had:
+            if song.get("thumb") and had.get("wave") and "env" not in had and checked:
                 deck_details_note(song, **deck_song_shape(had["wave"], had.get("length"), had.get("bpm")))
                 continue
             track = beatport_next_data(beatport_track_url(song)).get("track") or {}
@@ -6910,10 +6933,11 @@ def deck_details_fill():
             key = had.get("key") or song.get("key") or str(track.get("key_camelot") or "") \
                 or camelot(track.get("key_name") or track.get("key") or "")
             known = {k: v for k, v in (("length", sane_length(length)), ("bpm", bpm), ("key", key)) if v and not had.get(k)}
-            if track and beatport_preview_only(track):
-                known["preview"] = True
+            if track:
+                known["preview"] = beatport_preview_only(track)
             deck_details_note(song, **({"art": art} if art and not song.get("thumb") else {}), wave=wave, **known,
                               **deck_song_shape(wave, length, bpm))
+        deck_drop_previews()
         # Covers: anything else without one gets Apple's, by title and artist.
         for song in [s for s in songs if not s.get("thumb") and s.get("service") != "beatport"][:30]:
             try:
