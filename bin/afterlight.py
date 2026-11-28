@@ -5670,7 +5670,10 @@ def deck_mix_due(deck, status):
     now, coming = deck.get("now") or {}, (deck["set"][:1] or [None])[0]
     if not (deck.get("mixes", True) and coming and now.get("service") == "beatport" == coming.get("service")):
         return False
-    if deck_queue_room(deck) or (deck.get("sleep") or {}).get("song") or (deck.get("mixNow") or {}).get("from") == now["uid"]:
+    # One go per song, except a mix that Pause stopped: played again, the song still mixes out.
+    mixed = deck.get("mixNow") or {}
+    if deck_queue_room(deck) or (deck.get("sleep") or {}).get("song") \
+            or (mixed.get("from") == now["uid"] and mixed.get("stage") != "stopped"):
         return False
     if deck_details_read().get(deck_song_key(coming), {}).get("preview"):
         deck_pass_over(coming)          # known to play only its preview: out, and the song after it is looked at next time round

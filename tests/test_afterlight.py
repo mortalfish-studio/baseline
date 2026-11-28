@@ -2264,6 +2264,9 @@ class MixTests(TempCase):
         self.assertFalse(al.deck_mix_due(deck, {**near, "time": 100}))                 # too early
         self.assertFalse(al.deck_mix_due(deck, {**near, "time": 350}))                 # too late to plan
         self.assertFalse(al.deck_mix_due({**deck, "mixes": False}, near))
+        uid = deck["now"]["uid"]
+        self.assertFalse(al.deck_mix_due({**deck, "mixNow": {"from": uid, "stage": "failed"}}, near))    # one go per song
+        self.assertTrue(al.deck_mix_due({**deck, "mixNow": {"from": uid, "stage": "stopped"}}, near))    # unless Pause stopped it
         self.assertFalse(al.deck_mix_due({**deck, "set": [self.song("b", "applemusic")]}, near))
         self.assertFalse(al.deck_mix_due({**deck, "sleep": {"song": "a"}}, near))     # stopping after this one
         self.assertFalse(al.deck_mix_due({**deck, "mixNow": {"from": "a", "stage": "failed"}}, near))   # tried already
