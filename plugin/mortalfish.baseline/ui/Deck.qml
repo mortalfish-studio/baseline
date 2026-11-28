@@ -2005,10 +2005,13 @@ Item {
             RowLayout {
               Layout.fillWidth: true
               spacing: 20
+              // The cover, and under it the keys: back, play, next.
+              ColumnLayout {
+              Layout.alignment: Qt.AlignTop
+              spacing: 14
               Item {
                 id: nowCover
                 Layout.preferredWidth: 176
-                Layout.alignment: Qt.AlignTop
                 Layout.preferredHeight: 176
                 Rectangle {
                   anchors.fill: parent
@@ -2067,6 +2070,34 @@ Item {
                   keys: ["deck-song"]
                   onDropped: root.playDropped("")
                 }
+              }
+              RowLayout {
+                Layout.alignment: Qt.AlignHCenter
+                spacing: 14
+                  RoundButton { size: 34; glyph: "󰒮"; glyphSize: 17; tip: strings.t("deck.previous"); enabled: !!root.now
+                                opacity: enabled ? 1 : 0.35; onClicked: root.run(["deck", "previous"]) }
+                  Rectangle {
+                    id: playKey
+                    readonly property bool can: !!root.now || (root.deck.set || []).length > 0
+                    implicitWidth: 42; implicitHeight: 42; radius: 21
+                    color: Util.alpha(root.amber, playHover.hovered && can ? 0.36 : 0.22)
+                    border.width: 1
+                    border.color: Util.alpha(root.amber, can ? 0.8 : 0.3)
+                    opacity: can ? 1 : 0.5
+                    Behavior on color { ColorAnimation { duration: Style.duration(140) } }
+                    Label {
+                      anchors.centerIn: parent
+                      text: root.deck.playing ? "󰏤" : "󰐊"
+                      font.family: "Iosevka Nerd Font Propo"; font.pixelSize: 20
+                      color: root.amber
+                    }
+                    HoverHandler { id: playHover; cursorShape: playKey.can ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                   onHoveredChanged: root.hint(playKey, root.deck.playing ? strings.t("deck.pause") : strings.t("deck.play"), hovered) }
+                    TapHandler { enabled: playKey.can; onTapped: { root.hint(playKey, "", false); root.playPause() } }
+                  }
+                  RoundButton { size: 34; glyph: "󰒭"; glyphSize: 17; tip: strings.t("deck.next"); enabled: (root.deck.set || []).length > 0
+                                opacity: enabled ? 1 : 0.35; onClicked: root.skip() }
+              }
               }
               ColumnLayout {
                 Layout.fillWidth: true
@@ -2499,74 +2530,56 @@ Item {
                     opacity: 0.55 * deckColumn.opacity
                   }
                 }
-                // ---- Playing: back, play, next as plain round keys (play the one filled
-                // one); then, quietly, what you can do next and how it plays on; the
-                // volume at the end. No boxes, no capitals: the row is read at a glance.
+                // ---- How the night runs, as three plain jobs, each saying where it
+                // stands and opening its panel: the songs (who picks what's next), their
+                // order, and how one goes into the next. Then sleep, and the volume.
                 RowLayout {
-                  Layout.topMargin: 2
+                  Layout.topMargin: 8
                   Layout.fillWidth: true
-                  spacing: 6
-                  RoundButton { size: 34; glyph: "󰒮"; glyphSize: 17; tip: strings.t("deck.previous"); enabled: !!root.now
-                                opacity: enabled ? 1 : 0.35; onClicked: root.run(["deck", "previous"]) }
-                  Rectangle {
-                    id: playKey
-                    readonly property bool can: !!root.now || (root.deck.set || []).length > 0
-                    implicitWidth: 42; implicitHeight: 42; radius: 21
-                    color: Util.alpha(root.amber, playHover.hovered && can ? 0.36 : 0.22)
-                    border.width: 1
-                    border.color: Util.alpha(root.amber, can ? 0.8 : 0.3)
-                    opacity: can ? 1 : 0.5
-                    Behavior on color { ColorAnimation { duration: Style.duration(140) } }
-                    Label {
-                      anchors.centerIn: parent
-                      text: root.deck.playing ? "󰏤" : "󰐊"
-                      font.family: "Iosevka Nerd Font Propo"; font.pixelSize: 20
-                      color: root.amber
-                    }
-                    HoverHandler { id: playHover; cursorShape: playKey.can ? Qt.PointingHandCursor : Qt.ArrowCursor
-                                   onHoveredChanged: root.hint(playKey, root.deck.playing ? strings.t("deck.pause") : strings.t("deck.play"), hovered) }
-                    TapHandler { enabled: playKey.can; onTapped: { root.hint(playKey, "", false); root.playPause() } }
+                  spacing: 22
+                  JobLink {
+                    label: strings.t("deck.jobSongs")
+                    value: root.djBusy ? strings.t("deck.autodjWorking") : root.deck.autodj ? strings.t("deck.autodj") : strings.t("deck.songsYours")
+                    lit: !!root.deck.autodj
+                    on: root.autodjOpen
+                    onTapped: { root.autodjOpen = !root.autodjOpen; root.shapeOpen = false; root.mixOpen = false; root.saving = false; root.filterOpen = false }
                   }
-                  RoundButton { size: 34; glyph: "󰒭"; glyphSize: 17; tip: strings.t("deck.next"); enabled: (root.deck.set || []).length > 0
-                                opacity: enabled ? 1 : 0.35; onClicked: root.skip() }
+                  JobLink {
+                    visible: !root.locked
+                    label: strings.t("deck.jobOrder")
+                    value: root.bumps > 0 ? strings.tn("deck.orderBumps", root.bumps).arg(root.bumps) : strings.t("deck.orderFlows")
+                    lit: false
+                    warn: root.bumps > 0
+                    on: root.shapeOpen
+                    onTapped: { root.shapeOpen = !root.shapeOpen; root.autodjOpen = false; root.mixOpen = false; root.saving = false; root.filterOpen = false }
+                  }
+                  JobLink {
+                    id: mixButton
+                    label: strings.t("deck.jobJoins")
+                    value: root.mixButtonText
+                    lit: false
+                    on: root.mixOpen
+                    onTapped: { root.mixOpen = !root.mixOpen; root.autodjOpen = false; root.shapeOpen = false; root.saving = false; root.filterOpen = false }
+                  }
                   // Mix now: into the next song at the next phrase, like a DJ would.
                   // Kept in place (dimmed while a mix runs), so nothing beside it shifts.
                   HeadLink {
                     id: mixNowButton
-                    Layout.leftMargin: 14
                     visible: root.nextMixed || root.mixLive
                     enabled: !!root.deck.mixReady && !root.mixLive
                     dim: !enabled
-                    size: Style.font.caption + 1
                     glyph: "󰘭"; text: strings.t("deck.mixNowButton")
                     tip: strings.t("deck.mixNowTip").arg((root.deck.set || []).length ? root.titleParts(root.deck.set[0].title).main : "")
                     onTapped: { root.deck = Object.assign({}, root.deck, { mixReady: false }); root.run(["deck", "mixes", "now"]) }
                   }
                   Item { Layout.fillWidth: true }
-                  // How it plays on: Auto-DJ, Sleep, and how songs go into each other. Lit when on or open.
+                  // Sleep: off, 15, 30, 60 minutes, the end of this song. A sign until it's set.
                   HeadLink {
-                    size: Style.font.caption + 1
-                    glyph: "∞"
-                    text: root.djBusy ? strings.t("deck.autodjWorking") : strings.t("deck.autodj")
-                    on: !!root.deck.autodj || root.autodjOpen
-                    onTapped: { root.autodjOpen = !root.autodjOpen; root.shapeOpen = false; root.mixOpen = false; root.saving = false; root.filterOpen = false }
-                  }
-                  HeadLink {
-                    Layout.leftMargin: 12
-                    size: Style.font.caption + 1
                     glyph: "󰒲"
-                    text: !root.sleep ? strings.t("deck.sleep") : root.sleep.song ? strings.t("deck.sleepSong") : strings.t("deck.sleepIn").arg(root.sleepMinutes)
+                    text: !root.sleep ? "" : root.sleep.song ? strings.t("deck.sleepSong") : strings.t("deck.sleepIn").arg(root.sleepMinutes)
+                    tip: strings.t("deck.sleep")
                     on: !!root.sleep
                     onTapped: root.nextSleep()
-                  }
-                  HeadLink {
-                    id: mixButton
-                    Layout.leftMargin: 12
-                    size: Style.font.caption + 1
-                    glyph: root.mixButtonGlyph
-                    text: root.mixButtonText
-                    on: root.mixOpen
-                    onTapped: { root.mixOpen = !root.mixOpen; root.autodjOpen = false; root.shapeOpen = false; root.saving = false; root.filterOpen = false }
                   }
                   // The volume where the Deck plays: the Sonos room, or the
                   // laptop's speaker or headphones. Centred on the buttons.
@@ -2634,30 +2647,8 @@ Item {
               HeadLink { visible: root.selectedUids.length > 0; glyph: "󰐒"; text: strings.t("deck.bloomLater"); onTapped: root.placePicked("end") }
               HeadLink { visible: root.selectedUids.length > 0 && !root.locked; glyph: "󰅖"; text: strings.t("deck.remove"); onTapped: root.placePicked("remove") }
               HeadLink { visible: root.selectedUids.length > 0; glyph: "󰜺"; onTapped: root.clearPicked() }
-              // Otherwise: the tools for the set. Smooth it out reorders so it
-              // flows (Fix the bumps; pinned songs stay, Undo puts it back). Hidden
-              // when locked, like Shape.
-              HeadLink {
-                visible: root.selectedUids.length === 0 && !root.locked
-                glyph: "✦"; text: strings.t("deck.fill"); tip: strings.t("deck.fillTip")
-                onTapped: root.runLong(["deck", "fill", "--service", root.service])
-              }
-              HeadLink {
-                visible: root.selectedUids.length === 0 && (root.deck.set || []).length > 1 && !root.locked
-                glyph: "󰘶"; text: strings.t("deck.shape"); on: root.shapeOpen
-                onTapped: { root.shapeOpen = !root.shapeOpen; root.autodjOpen = false; root.mixOpen = false; root.saving = false; root.filterOpen = false }
-              }
-              HeadLink {
-                // Not again once it's as smooth as it goes (what's left would change the set's shape).
-                visible: root.selectedUids.length === 0 && root.bumps > 0 && !root.locked
-                         && (root.deck.smoothed || []).join() !== (root.deck.set || []).map(s => s.uid).join()
-                glyph: "󰘖"
-                text: strings.tn("deck.smoothIt", root.bumps).arg(root.bumps)
-                tip: strings.t("deck.smoothItTip")
-                onTapped: root.run(["deck", "shape", "bumps"])
-              }
-              // Then the small ones, as signs alone (each says what it is on hover).
-              Rectangle { visible: root.selectedUids.length === 0; implicitWidth: 1; implicitHeight: 12; color: Util.alpha(root.ink, 0.16) }
+              // Otherwise: the set's small tools, as signs (each says what it is on hover).
+              // (Filling, shaping and smoothing live with Songs and Order, above.)
               HeadLink {
                 visible: root.selectedUids.length === 0 && (root.deck.undo || 0) > 0 && !root.locked
                 glyph: "󰕌"; tip: strings.t("deck.undo"); onTapped: root.run(["deck", "undo"])
@@ -2698,6 +2689,12 @@ Item {
               Flow {
                 Layout.fillWidth: true
                 spacing: 8
+                // First, when songs don't flow: put just those right (the rest stay put).
+                DjChip {
+                  visible: root.bumps > 0 && (root.deck.smoothed || []).join() !== (root.deck.set || []).map(s => s.uid).join()
+                  glyph: "󰘖"; text: strings.tn("deck.smoothIt", root.bumps).arg(root.bumps)
+                  onTapped: { root.run(["deck", "shape", "bumps"]); root.shapeOpen = false }
+                }
                 Repeater {
                   model: root.shapes
                   delegate: DjChip {
@@ -2725,6 +2722,17 @@ Item {
                 root.run(["deck", "autodj", on ? "on" : "off"])
               }
               onClosed: root.autodjOpen = false
+              // Once, by hand: find more songs that carry on from these.
+              RowLayout {
+                visible: !root.locked
+                spacing: 0
+                PanelLabel { text: strings.t("deck.fill") }
+                DjChip {
+                  glyph: "✦"; text: root.djBusy ? strings.t("deck.autodjWorking") : strings.t("deck.fillNow")
+                  onTapped: if (!root.djBusy) root.runLong(["deck", "fill", "--service", root.service])
+                }
+                Label { Layout.leftMargin: 14; Layout.fillWidth: true; text: strings.t("deck.fillTip"); font.pixelSize: Style.font.caption; opacity: 0.5; elide: Text.ElideRight }
+              }
               RowLayout {
                 spacing: 0
                 PanelLabel { text: strings.t("deck.autodjDirection") }
@@ -6096,6 +6104,51 @@ Item {
   }
 
   // A quiet link in a header: a glyph and maybe a word.
+  // One of the night's jobs: a small label, and where it stands now. Opens its panel.
+  component JobLink: Item {
+    id: job
+    property string label: ""
+    property string value: ""
+    property bool lit: false              // on: its value in the accent
+    property bool warn: false             // wants a look
+    property bool on: false               // its panel is open
+    signal tapped()
+    implicitWidth: jobRow.implicitWidth
+    implicitHeight: jobRow.implicitHeight
+    Row {
+      id: jobRow
+      spacing: 8
+      Label {
+        anchors.baseline: jobValue.baseline
+        text: job.label.toUpperCase()
+        font.pixelSize: Style.font.caption - 1; font.letterSpacing: 2
+        color: root.teal; opacity: 0.75
+      }
+      Label {
+        id: jobValue
+        text: job.value
+        font.pixelSize: Style.font.caption + 1
+        color: job.on || job.lit ? root.amber : job.warn ? Commons.Color.warning : root.ink
+        opacity: jobHover.hovered || job.on || job.lit ? 1 : 0.85
+      }
+      Label {
+        anchors.baseline: jobValue.baseline
+        text: job.on ? "󰅃" : "󰅀"
+        font.family: "Iosevka Nerd Font Propo"; font.pixelSize: Style.font.caption
+        color: job.on ? root.amber : root.ink; opacity: job.on ? 1 : 0.4
+      }
+    }
+    Rectangle {
+      anchors.fill: parent; anchors.margins: -6
+      radius: Style.cornerRadius > 0 ? 4 : 0
+      color: Util.alpha(root.ink, jobHover.hovered ? 0.08 : 0)
+      Behavior on color { ColorAnimation { duration: Style.duration(120) } }
+      z: -1
+    }
+    HoverHandler { id: jobHover; cursorShape: Qt.PointingHandCursor }
+    TapHandler { onTapped: job.tapped() }
+  }
+
   component HeadLink: Item {
     id: hl
     property string glyph: ""
