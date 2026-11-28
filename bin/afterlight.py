@@ -5461,6 +5461,12 @@ def mix_press_play(deck, length=0, wait=30, why=None):
                     return media
                 note["wrong"] = (note["wrong"] + [round(media["duration"])])[-4:]
                 mix_op(deck, {"type": "pause"})      # a recommendation started: try the track's own again
+                if length > 180 and len(note["wrong"]) >= 2 and max(note["wrong"][-2:]) <= 150:
+                    # Twice, its two-minute preview: Beatport doesn't stream it here. No use
+                    # pressing on for half a minute (and again): the song playing would
+                    # run out before the one after it could be lined up.
+                    note["preview"] = True
+                    return None
                 time.sleep(1)
                 break
     return None
@@ -5517,7 +5523,7 @@ def deck_mix_cue(a, b, live, idle, url_b, say, route=None, wanted=lambda: True, 
         return None
     why = {}
     media = mix_press_play(idle, b.get("length") or 0, why=why)
-    if not media and wanted():
+    if not media and wanted() and not why.get("preview"):
         # Once more from a fresh page: a page that loaded half-way never shows its Play.
         say("couldn't start the song on deck, loading it again", idle, why)
         loaded = beatport_bridge({"type": "deck", "deck": idle, "url": url_b + "#baseline-quiet"}, timeout=40) or {}
@@ -5525,7 +5531,7 @@ def deck_mix_cue(a, b, live, idle, url_b, say, route=None, wanted=lambda: True, 
     if not media:
         say("couldn't start the song on deck", idle, why)
         wrong = why.get("wrong") or []
-        if len(wrong) >= 2 and max(wrong) <= 150 and (b.get("length") or 0) > 180:
+        if why.get("preview") or (len(wrong) >= 2 and max(wrong) <= 150 and (b.get("length") or 0) > 180):
             # Only ever its two-minute preview: Beatport doesn't stream it here.
             deck_details_note(b, preview=True)
             say("only a preview plays here: it'll be passed over", b.get("title"))
