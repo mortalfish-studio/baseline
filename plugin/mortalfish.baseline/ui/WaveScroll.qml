@@ -26,6 +26,7 @@ Item {
   property real bandSeconds: 0
   property real bandSwap: 0
   property string hint: ""              // nothing to draw yet: why, said quietly in its place
+  property string nextName: ""          // the next song, for the note in the empty half below
   property real wide: 60                // seconds across
   property real needleAt: 0.35
   property color outColor: Commons.Color.accent
@@ -170,6 +171,21 @@ Item {
   }
   Rectangle { x: parent.width * Math.max(0, Math.min(1, lane.now / lane.safeLen)) - 1; y: lane.height - 5; width: 2; height: 6; color: lane.ink; opacity: 0.9 }
 
+  // The lower half is the next song's, and empty until it nears: it says what's
+  // coming and how long until it comes in, at the right, where it will appear.
+  Text {
+    readonly property real away: lane.nextStart - lane.now
+    visible: lane.nextStart >= 0 && lane.nextName !== "" && lane.xOf(lane.nextStart) > lane.width - 8 && away > 0
+    textFormat: Text.PlainText
+    anchors.right: parent.right; anchors.rightMargin: 2
+    y: lane.mid + 5
+    width: Math.min(implicitWidth, lane.width * 0.6)
+    elide: Text.ElideLeft
+    text: lane.nextName + "  ·  " + Math.floor(away / 60) + ":" + String(Math.floor(away % 60)).padStart(2, "0")
+    color: lane.inColor; opacity: 0.6
+    font.family: Style.font.family
+    font.pixelSize: Style.font.caption
+  }
   // Now (not over nothing: with no ribbon and nothing moving, the words stand in).
   Rectangle { visible: lane.hint === "" || lane.playing; x: lane.width * lane.needleAt - 3; width: 6; height: lane.mid; color: lane.ink; opacity: 0.08 }
   Rectangle { visible: lane.hint === "" || lane.playing; x: lane.width * lane.needleAt - 0.75; width: 1.5; height: lane.mid; color: lane.ink; opacity: 0.9 }

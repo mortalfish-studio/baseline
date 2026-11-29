@@ -2420,6 +2420,7 @@ Item {
                     bandSeconds: root.bandSeconds
                     bandSwap: root.bandSwap
                     hint: root.laneHint
+                    nextName: root.nextSong ? root.titleParts(root.nextSong.title).main : ""
                     outColor: root.amber; inColor: root.teal; ink: root.ink
                   }
                   DeckWave {
@@ -4559,6 +4560,7 @@ Item {
                 bandSeconds: root.bandSeconds
                 bandSwap: root.bandSwap
                 wide: 75
+                nextName: root.nextSong ? root.titleParts(root.nextSong.title).main : ""
                 outColor: root.amber; inColor: root.teal; ink: root.ink
               }
             DeckWave {
