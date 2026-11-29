@@ -10166,6 +10166,10 @@ def deck_build_land(found, replace, after=False):
     deck_end_wind_down(found)
     lengths = deck_note_lengths(found)
     seconds = deck_seconds(found, lengths)[0]
+    if deck_read().get("mixes", True):
+        # As it will play: each join between two Beatport songs is mixed, and shorter for it.
+        seconds -= MIX_JOIN_SECONDS * sum(1 for a, b in zip(found, found[1:])
+                                          if a.get("service") == "beatport" == b.get("service"))
     def place(d):
         d["set"] = found if replace else d["set"] + found if after else found + d["set"]
         d["setGen"] = d.get("setGen", 0) + 1         # a new set: Auto-DJ's searches from before don't land
@@ -10320,6 +10324,9 @@ def agent_stop(agent):
                 pass
 
 
+SONG_MIXED_SECONDS = 265       # what a song in a mixed set plays for, about (350 s long, less a join)
+MIX_JOIN_SECONDS = 85          # a mixed join plays about this much less than the two songs' lengths (one leaves
+                               # early, the other comes in under it): measured over a three-hour set, 30 joins
 PREP_LEG_MINUTES = 60          # a long set from Beatport is built an hour at a time
 PREP_LEG_FROM = 80             # ...when it's longer than this
 
@@ -10332,14 +10339,19 @@ def deck_prep_long(settings, minutes, brief, start="", replace=False, seed=None,
     where in the night it falls, and never repeating a song; the legs land
     together, as one set."""
     legs = max(2, round(minutes / PREP_LEG_MINUTES))
+    # The minutes asked for are minutes of music playing, and a mixed set plays
+    # shorter than its songs laid end to end (a "three-hour" set of 31 songs
+    # played in 2 h 12): each leg is asked for that much more.
+    stretch = lambda mins: round(mins * (1 + MIX_JOIN_SECONDS / SONG_MIXED_SECONDS))
     each = round(minutes / legs)
     whole, opener = [], seed
     def so_far():
         known = deck_details_read()
-        return sum((known.get(deck_song_key(x), {}).get("length") or x.get("length") or SONG_SECONDS) for x in whole) / 60
+        laid = sum((known.get(deck_song_key(x), {}).get("length") or x.get("length") or SONG_SECONDS) for x in whole)
+        return (laid - MIX_JOIN_SECONDS * max(0, len(whole) - 1)) / 60
     for leg in range(legs):
         # The last leg makes up whatever the others fell short by (songs left out), within reason.
-        this = each if leg < legs - 1 else max(20, min(each + 30, round(minutes - so_far())))
+        this = stretch(each if leg < legs - 1 else max(20, min(each + 30, round(minutes - so_far()))))
         phase = ("This is the first part of a longer night: ease in and build, and end still rising, not winding down. "
                  if leg == 0 else
                  "This is the last part of a longer night: carry on from where it is, peak, then wind down to the end. "
@@ -10377,6 +10389,9 @@ def deck_prep(settings, minutes, brief, start="", replace=False, seed=None, song
     part falls."""
     if land and not songs and minutes >= PREP_LEG_FROM and (settings.get("music") or {}).get("service") == "beatport":
         return deck_prep_long(settings, minutes, brief, start, replace, seed, after)
+    if land and not songs and (settings.get("music") or {}).get("service") == "beatport":
+        # Minutes of music playing: mixed, a set plays shorter than its songs end to end.
+        minutes = round(minutes * (1 + MIX_JOIN_SECONDS / SONG_MIXED_SECONDS))
     from concurrent.futures import ThreadPoolExecutor
     if not agent_for("scout") or not agent_for("judge"):
         sys.exit("Prep needs an agent: Grok, Claude or Codex (omarchy agent account add).")

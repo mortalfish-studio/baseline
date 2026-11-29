@@ -649,8 +649,15 @@ Item {
   readonly property real nowLeft: now ? Math.max(0, (pos.length || lengthOf(now)) - shownTime) : 0
   readonly property var startsAt: {
     const out = []
-    let t = nowLeft
-    for (const s of (deck.set || [])) { out.push(t); t += lengthOf(s) }
+    // Two Beatport songs are mixed (when mixes are on): the one leaves early and
+    // the other comes in under it, about a minute and a half less music than
+    // their lengths end to end (measured over a three-hour set).
+    const mixed = (a, b) => deck.mixes !== false && !!a && !!b && a.service === "beatport" && b.service === "beatport" ? 85 : 0
+    let t = nowLeft, last = now
+    for (const s of (deck.set || [])) {
+      t = Math.max(0, t - mixed(last, s))
+      out.push(t); t += lengthOf(s); last = s
+    }
     out.push(t)
     return out
   }
