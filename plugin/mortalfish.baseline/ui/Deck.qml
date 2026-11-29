@@ -1031,7 +1031,10 @@ Item {
   property bool readyAsked: false
   property real readyAskedAt: 0
   readonly property bool readyFresh: !!deck.ready && deck.ready.at >= readyAskedAt - 1
-  onGuestsOpenChanged: if (!guestsOpen) { guestsAll = false; forgetArmed = false; dropArmed = ""; readyAsked = false }
+  onGuestsOpenChanged: {
+    if (guestsOpen) { autodjOpen = false; shapeOpen = false; mixOpen = false; saving = false; filterOpen = false }
+    else { guestsAll = false; forgetArmed = false; dropArmed = ""; readyAsked = false }
+  }
   // A recap just started (requests closed, or Recap pressed): show the stage.
   property real recapSeen: 0
   onDeckChanged: {
@@ -2651,7 +2654,7 @@ Item {
                     value: root.djBusy ? strings.t("deck.autodjWorking") : root.deck.autodj ? strings.t("deck.autodj") : strings.t("deck.songsYours")
                     lit: !!root.deck.autodj
                     on: root.autodjOpen
-                    onTapped: { root.autodjOpen = !root.autodjOpen; root.shapeOpen = false; root.mixOpen = false; root.saving = false; root.filterOpen = false }
+                    onTapped: { root.autodjOpen = !root.autodjOpen; root.guestsOpen = false; root.shapeOpen = false; root.mixOpen = false; root.saving = false; root.filterOpen = false }
                   }
                   JobLink {
                     visible: !root.locked
@@ -2664,7 +2667,7 @@ Item {
                     lit: false
                     warn: soon > 0
                     on: root.shapeOpen
-                    onTapped: { root.shapeOpen = !root.shapeOpen; root.autodjOpen = false; root.mixOpen = false; root.saving = false; root.filterOpen = false }
+                    onTapped: { root.shapeOpen = !root.shapeOpen; root.guestsOpen = false; root.autodjOpen = false; root.mixOpen = false; root.saving = false; root.filterOpen = false }
                   }
                   JobLink {
                     id: mixButton
@@ -2672,7 +2675,7 @@ Item {
                     value: root.mixButtonText
                     lit: false
                     on: root.mixOpen
-                    onTapped: { root.mixOpen = !root.mixOpen; root.autodjOpen = false; root.shapeOpen = false; root.saving = false; root.filterOpen = false }
+                    onTapped: { root.mixOpen = !root.mixOpen; root.guestsOpen = false; root.autodjOpen = false; root.shapeOpen = false; root.saving = false; root.filterOpen = false }
                   }
                   // Mix now: into the next song at the next phrase, like a DJ would.
                   // Kept in place (dimmed while a mix runs), so nothing beside it shifts.
@@ -2790,6 +2793,273 @@ Item {
               HeadLink {
                 visible: root.selectedUids.length === 0 && (root.deck.set || []).length > 0 && !root.locked
                 glyph: "󰆴"; tip: strings.t("deck.clearTip"); onTapped: root.run(["deck", "clear"])
+              }
+            }
+            // Guests' requests: the QR code for the phones' page, and how requests go in.
+            DeckPanel {
+              Layout.fillWidth: true
+              open: root.guestsOpen
+              glyph: "󰄜"; title: strings.t("deck.guestsTitle") + (root.locked ? "  ·  󰌾 " + strings.t("deck.guestsLocked") : "")
+              subtitle: root.guests ? strings.t("deck.guestsOnHint") : strings.t("deck.guestsOffHint")
+              tone: root.teal; ink: root.ink
+              switchable: true; on: !!root.guests
+              onToggled: if (!root.locked || !root.guests) root.run(["deck", "guests", root.guests ? "off" : "on"])
+              onClosed: root.guestsOpen = false
+              RowLayout {
+                Layout.fillWidth: true
+                spacing: 22
+                ColumnLayout {
+                  visible: !!root.guests && (root.guests.qr || "") !== ""
+                  Layout.alignment: Qt.AlignTop
+                  Layout.maximumWidth: 150
+                  spacing: 8
+                  Rectangle {
+                    visible: !!root.guests && (root.guests.qr || "") !== ""
+                    Layout.alignment: Qt.AlignHCenter
+                    width: 150; height: 150
+                    radius: Style.cornerRadius > 0 ? 6 : 0
+                    color: "white"
+                    Image {
+                      anchors.fill: parent; anchors.margins: 8
+                      source: root.guests && root.guests.qr ? "file://" + root.guests.qr + "?" + root.guests.since : ""
+                      smooth: false
+                      fillMode: Image.PreserveAspectFit
+                      cache: false
+                    }
+                  }
+                  Label {
+                    visible: !!root.guests
+                    Layout.fillWidth: true
+                    horizontalAlignment: Text.AlignHCenter
+                    elide: Text.ElideMiddle
+                    text: root.guests ? root.guests.url.replace(/\/[^\/]*$/, "/…") : ""
+                    font.pixelSize: Style.font.caption; opacity: 0.5
+                  }
+                }
+                ColumnLayout {
+                  Layout.fillWidth: true
+                  Layout.alignment: Qt.AlignTop
+                  spacing: 10
+                  // Before the party: check everything's in place. And the night's recap.
+                  RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+                    HeadLink {
+                      glyph: "󰄬"
+                      text: root.readyAsked && !root.readyFresh ? strings.t("deck.readyChecking") : strings.t("deck.readyCheck")
+                      // Tap to check; tap again (while the results show) to put them away.
+                      onTapped: {
+                        if (root.readyAsked && root.readyFresh) { root.readyAsked = false; return }
+                        root.readyAsked = true; root.readyAskedAt = Date.now() / 1000; root.run(["deck", "ready"])
+                      }
+                    }
+                    // The results go away by themselves after a while.
+                    Timer { running: root.readyAsked && root.readyFresh; interval: 20000; onTriggered: root.readyAsked = false }
+                    Item { Layout.fillWidth: true }
+                    HeadLink { glyph: "󰄨"; text: strings.t("deck.recapShow"); onTapped: root.run(["deck", "recap"]) }
+                  }
+                  Column {
+                    visible: root.readyAsked && root.readyFresh
+                    Layout.fillWidth: true
+                    spacing: 6
+                    Repeater {
+                      model: root.readyAsked && root.deck.ready ? root.deck.ready.items : []
+                      delegate: RowLayout {
+                        required property var modelData
+                        width: parent.width
+                        spacing: 8
+                        Label {
+                          Layout.alignment: Qt.AlignTop
+                          text: modelData.ok === true ? "󰄬" : modelData.ok === false ? "󰀦" : "󰋼"
+                          font.family: "Iosevka Nerd Font Propo"; font.pixelSize: Style.font.caption
+                          color: modelData.ok === true ? root.teal : modelData.ok === false ? root.amber : root.ink
+                          opacity: modelData.ok === null ? 0.55 : 1
+                        }
+                        Label {
+                          Layout.fillWidth: true
+                          wrapMode: Text.Wrap
+                          textFormat: Text.PlainText
+                          text: modelData.text
+                          font.pixelSize: Style.font.caption
+                          opacity: modelData.ok === null ? 0.6 : 0.9
+                        }
+                      }
+                    }
+                  }
+                  // How requests go in: switches, each saying what it does.
+                  RowLayout {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: false
+                    spacing: 10
+                    OptionTile {
+                      Layout.fillWidth: true; Layout.preferredWidth: 1; Layout.fillHeight: true
+                      wrap: true
+                      amber: root.amber; teal: root.teal
+                      icon: "󰒺"
+                      title: strings.t("deck.requestsAuto")
+                      detail: root.deck.requestsAuto ? strings.t("deck.requestsAutoOn") : strings.t("deck.requestsAutoOff")
+                      checked: !!root.deck.requestsAuto
+                      onToggled: if (!root.locked) root.run(["deck", "requests", "auto", root.deck.requestsAuto ? "off" : "on"])
+                    }
+                    OptionTile {
+                      visible: !!root.deck.voiceReady
+                      Layout.fillWidth: true; Layout.preferredWidth: 1; Layout.fillHeight: true
+                      wrap: true
+                      amber: root.amber; teal: root.teal
+                      icon: "󰔊"
+                      title: strings.t("deck.voice")
+                      detail: (root.deck.voice !== false ? strings.t("deck.voiceOn") : strings.t("deck.voiceOff")) + " " + strings.t("deck.voiceFriendly")
+                      checked: root.deck.voice !== false
+                      onToggled: if (!root.locked) root.run(["deck", "voice", root.deck.voice !== false ? "off" : "on"])
+                    }
+                  }
+                  // Which voice reads them: step through with ‹ ›, each says hello.
+                  RowLayout {
+                    id: voiceRow
+                    visible: !!root.deck.voiceReady && root.deck.voice !== false && (root.deck.voices || []).length > 1
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 4; Layout.rightMargin: 4
+                    spacing: 8
+                    readonly property var list: root.deck.voices || []
+                    readonly property int at: Math.max(0, list.findIndex(x => x.key === root.deck.voiceName))
+                    readonly property var v: list[at] || null
+                    function step(by) {
+                      if (!list.length || root.locked) return
+                      root.run(["deck", "voice", "use", list[(at + by + list.length) % list.length].key])
+                    }
+                    Label { text: strings.t("deck.voiceLabel").toUpperCase(); font.pixelSize: Style.font.caption; font.letterSpacing: 2; color: root.teal }
+                    HeadLink { visible: !root.locked; glyph: "󰅁"; onTapped: voiceRow.step(-1) }
+                    Label {
+                      Layout.fillWidth: true
+                      horizontalAlignment: Text.AlignHCenter
+                      elide: Text.ElideRight
+                      text: voiceRow.v ? (voiceRow.at === 0 ? "★ " : "") + voiceRow.v.name + "  ·  " + voiceRow.v.about : ""
+                      font.pixelSize: Style.font.caption
+                      color: root.amber
+                    }
+                    HeadLink { visible: !root.locked; glyph: "󰅂"; onTapped: voiceRow.step(1) }
+                  }
+                  Rectangle { visible: !!root.guests && (!root.locked || !!root.deck.lastCall); Layout.fillWidth: true; Layout.topMargin: 2; height: 1; color: Util.alpha(root.teal, 0.18) }
+                  // Last call: requests close in a while (the phones say when), or now.
+                  // Locked, it only shows once one is set.
+                  RowLayout {
+                    visible: !!root.guests && (!root.locked || !!root.deck.lastCall)
+                    Layout.fillWidth: true
+                    spacing: 8
+                    Label {
+                      Layout.fillWidth: true
+                      text: !root.deck.lastCall ? strings.t("deck.lastCall")
+                            : Date.now() / 1000 >= root.deck.lastCall ? strings.t("deck.requestsClosed")
+                            : strings.t("deck.closesAt").arg(new Date(root.deck.lastCall * 1000).toLocaleTimeString(Qt.locale(Commons.I18n.formatLocale), Locale.ShortFormat))
+                      font.pixelSize: Style.font.caption; color: root.deck.lastCall ? root.amber : root.ink; opacity: root.deck.lastCall ? 1 : 0.7
+                    }
+                    HeadLink { visible: !root.locked && (!root.deck.lastCall); text: "15m"; onTapped: root.run(["deck", "requests", "lastcall", "15"]) }
+                    HeadLink { visible: !root.locked && (!root.deck.lastCall); text: "30m"; onTapped: root.run(["deck", "requests", "lastcall", "30"]) }
+                    HeadLink { visible: !root.locked && (!root.deck.lastCall); text: strings.t("deck.closeNow"); onTapped: root.run(["deck", "requests", "lastcall", "0"]) }
+                    HeadLink { visible: !root.locked && (!!root.deck.lastCall); glyph: "󰑐"; text: strings.t("deck.reopen"); onTapped: root.run(["deck", "requests", "lastcall", "off"]) }
+                  }
+                  // Who's asked tonight: faces, names, how many asked and played (most played first).
+                  Rectangle { visible: root.people.length > 0; Layout.fillWidth: true; Layout.topMargin: 2; height: 1; color: Util.alpha(root.teal, 0.18) }
+                  RowLayout {
+                    visible: root.people.length > 0
+                    Layout.fillWidth: true
+                    Label {
+                      Layout.fillWidth: true
+                      text: strings.t("deck.peopleTonight").arg(root.people.length).toUpperCase()
+                      font.pixelSize: Style.font.caption; font.letterSpacing: 2; color: root.teal
+                    }
+                    // Start fresh: every guest, their selfies and requests go. Tap twice.
+                    HeadLink {
+                      visible: !root.locked
+                      glyph: root.forgetArmed ? "󰀦" : "󰃢"
+                      text: root.forgetArmed ? strings.t("deck.guestsForgetSure") : strings.t("deck.guestsForget")
+                      onTapped: {
+                        if (root.forgetArmed) { root.forgetArmed = false; root.run(["deck", "guests", "forget"]) }
+                        else { root.forgetArmed = true; forgetDisarm.restart() }
+                      }
+                    }
+                    Timer { id: forgetDisarm; interval: 4000; onTriggered: root.forgetArmed = false }
+                  }
+                  Label {
+                    visible: root.people.length > 0 && !root.locked
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    text: strings.t("deck.guestsDropHint")
+                    font.pixelSize: Style.font.caption - 1; opacity: 0.45
+                  }
+                  Flow {
+                    visible: root.people.length > 0
+                    Layout.fillWidth: true
+                    spacing: 10
+                    Repeater {
+                      // Two rows; the rest behind a +N (tap it to see everyone).
+                      model: root.people.length > 8 && !root.guestsAll ? root.people.slice(0, 7) : root.people.slice(0, 24)
+                      delegate: Column {
+                        id: guest
+                        required property var modelData
+                        required property int index
+                        readonly property bool leader: (modelData.played || 0) > 0 && modelData.played === (root.people[0].played || 0)
+                        width: 68
+                        spacing: 3
+                        Rectangle {
+                          anchors.horizontalCenter: parent.horizontalCenter
+                          width: 48; height: 48; radius: 24
+                          color: root.ground
+                          border.width: guest.leader ? 3 : 2
+                          border.color: guest.leader ? root.amber : root.teal
+                          Image {
+                            id: guestFace
+                            anchors.fill: parent; anchors.margins: 3
+                            source: (guest.modelData.photo || "") !== "" ? "file://" + guest.modelData.photo : ""
+                            fillMode: Image.PreserveAspectCrop
+                            asynchronous: true
+                            layer.enabled: true
+                            layer.effect: MultiEffect { maskEnabled: true; maskSource: guestMask }
+                          }
+                          Rectangle { id: guestMask; anchors.fill: guestFace; radius: width / 2; visible: false; layer.enabled: true }
+                          Label { anchors.centerIn: parent; visible: guestFace.status !== Image.Ready; text: (guest.modelData.name || "?").charAt(0).toUpperCase(); font.bold: true; color: root.teal }
+                          HoverHandler { id: guestHover }
+                          TapHandler { enabled: !root.locked; onLongPressed: root.dropArmed = guest.modelData.gid }
+                          // Drop this guest: hover (or press and hold) for the ✕.
+                          Rectangle {
+                            visible: !root.locked && (guestHover.hovered || root.dropArmed === guest.modelData.gid)
+                            anchors.right: parent.right; anchors.top: parent.top; anchors.margins: -5
+                            width: 20; height: 20; radius: 10
+                            color: dropHover.hovered ? Commons.Color.warning : root.ground
+                            border.width: 1; border.color: Commons.Color.warning
+                            Label { anchors.centerIn: parent; text: "󰅖"; font.family: "Iosevka Nerd Font Propo"; font.pixelSize: 11; color: dropHover.hovered ? root.ground : Commons.Color.warning }
+                            HoverHandler { id: dropHover; cursorShape: Qt.PointingHandCursor }
+                            TapHandler { onTapped: { root.dropArmed = ""; root.run(["deck", "guests", "drop", guest.modelData.gid]) } }
+                          }
+                        }
+                        Label { width: parent.width; horizontalAlignment: Text.AlignHCenter; text: guest.modelData.name; font.pixelSize: Style.font.caption; elide: Text.ElideRight }
+                        Label {
+                          width: parent.width; horizontalAlignment: Text.AlignHCenter
+                          text: strings.t("deck.personCounts").arg(guest.modelData.asked).arg(guest.modelData.played)
+                          font.pixelSize: Style.font.caption - 1; opacity: 0.55
+                        }
+                      }
+                    }
+                    Item {
+                      visible: root.people.length > 8 && !root.guestsAll
+                      width: 68; height: 48
+                      Rectangle {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        width: 48; height: 48; radius: 24
+                        color: moreHover.hovered ? Util.alpha(root.teal, 0.14) : "transparent"
+                        border.width: 1; border.color: Util.alpha(root.teal, 0.6)
+                        Label { anchors.centerIn: parent; text: "+" + (root.people.length - 7); font.bold: true; color: root.teal }
+                        HoverHandler { id: moreHover; cursorShape: Qt.PointingHandCursor }
+                        TapHandler { onTapped: root.guestsAll = true }
+                      }
+                    }
+                  }
+                  Label {
+                    visible: root.people.length > 12
+                    text: strings.t("deck.requestsMore").arg(root.people.length - 12)
+                    font.pixelSize: Style.font.caption; opacity: 0.5
+                  }
+                }
               }
             }
             // Shape the set: reorder it by tempo, key and energy (pinned songs stay).
@@ -5307,285 +5577,6 @@ Item {
         }
       }
 
-      // ---- guests: the QR code for the requests page, and how requests go in
-      Rectangle {
-        id: guestsCard
-        visible: root.guestsOpen
-        z: 50
-        anchors.top: parent.top; anchors.right: parent.right
-        anchors.topMargin: 78; anchors.rightMargin: 22
-        width: 340
-        height: guestCol.implicitHeight + 28
-        radius: Style.cornerRadius > 0 ? 8 : 0
-        color: Util.alpha(root.ground, 0.97)
-        border.width: 1
-        border.color: Util.alpha(root.teal, 0.5)
-        TapHandler {}       // keep taps inside the card
-        ColumnLayout {
-          id: guestCol
-          x: 14; y: 14
-          width: parent.width - 28
-          spacing: 10
-          RowLayout {
-            Layout.fillWidth: true
-            Label { Layout.fillWidth: true; text: strings.t("deck.guestsTitle").toUpperCase(); font.pixelSize: Style.font.caption; font.letterSpacing: 2; color: root.teal }
-            Label {
-              visible: root.locked
-              text: "󰌾  " + strings.t("deck.guestsLocked")
-              font.family: "Iosevka Nerd Font Propo"; font.pixelSize: Style.font.caption - 1; color: root.amber; opacity: 0.8
-            }
-          }
-          Label {
-            Layout.fillWidth: true
-            wrapMode: Text.Wrap
-            text: root.guests ? strings.t("deck.guestsOnHint") : strings.t("deck.guestsOffHint")
-            font.pixelSize: Style.font.caption; opacity: 0.7
-          }
-          Rectangle {
-            visible: !!root.guests && (root.guests.qr || "") !== ""
-            Layout.alignment: Qt.AlignHCenter
-            width: 200; height: 200
-            radius: Style.cornerRadius > 0 ? 6 : 0
-            color: "white"
-            Image {
-              anchors.fill: parent; anchors.margins: 8
-              source: root.guests && root.guests.qr ? "file://" + root.guests.qr + "?" + root.guests.since : ""
-              smooth: false
-              fillMode: Image.PreserveAspectFit
-              cache: false
-            }
-          }
-          Label {
-            visible: !!root.guests
-            Layout.fillWidth: true
-            horizontalAlignment: Text.AlignHCenter
-            text: root.guests ? root.guests.url.replace(/\/[^\/]*$/, "/…") : ""
-            font.pixelSize: Style.font.caption; opacity: 0.5
-          }
-          ActionButton { caps: false;
-            Layout.alignment: Qt.AlignHCenter
-            visible: !root.locked || !root.guests
-            icon: root.guests ? "󰅖" : "󰐲"
-            text: root.guests ? strings.t("deck.guestsStop") : strings.t("deck.guestsStart")
-            tone: root.guests ? root.teal : root.amber
-            onClicked: root.run(["deck", "guests", root.guests ? "off" : "on"])
-          }
-          // Before the party: check everything's in place. And the night's recap.
-          RowLayout {
-            Layout.fillWidth: true
-            spacing: 8
-            HeadLink {
-              glyph: "󰄬"
-              text: root.readyAsked && !root.readyFresh ? strings.t("deck.readyChecking") : strings.t("deck.readyCheck")
-              // Tap to check; tap again (while the results show) to put them away.
-              onTapped: {
-                if (root.readyAsked && root.readyFresh) { root.readyAsked = false; return }
-                root.readyAsked = true; root.readyAskedAt = Date.now() / 1000; root.run(["deck", "ready"])
-              }
-            }
-            // The results go away by themselves after a while.
-            Timer { running: root.readyAsked && root.readyFresh; interval: 20000; onTriggered: root.readyAsked = false }
-            Item { Layout.fillWidth: true }
-            HeadLink { glyph: "󰄨"; text: strings.t("deck.recapShow"); onTapped: root.run(["deck", "recap"]) }
-          }
-          Column {
-            visible: root.readyAsked && root.readyFresh
-            Layout.fillWidth: true
-            spacing: 6
-            Repeater {
-              model: root.readyAsked && root.deck.ready ? root.deck.ready.items : []
-              delegate: RowLayout {
-                required property var modelData
-                width: parent.width
-                spacing: 8
-                Label {
-                  Layout.alignment: Qt.AlignTop
-                  text: modelData.ok === true ? "󰄬" : modelData.ok === false ? "󰀦" : "󰋼"
-                  font.family: "Iosevka Nerd Font Propo"; font.pixelSize: Style.font.caption
-                  color: modelData.ok === true ? root.teal : modelData.ok === false ? root.amber : root.ink
-                  opacity: modelData.ok === null ? 0.55 : 1
-                }
-                Label {
-                  Layout.fillWidth: true
-                  wrapMode: Text.Wrap
-                  textFormat: Text.PlainText
-                  text: modelData.text
-                  font.pixelSize: Style.font.caption
-                  opacity: modelData.ok === null ? 0.6 : 0.9
-                }
-              }
-            }
-          }
-          // How requests go in: switches, each saying what it does.
-          OptionTile {
-            Layout.fillWidth: true; Layout.topMargin: 4
-            wrap: true
-            amber: root.amber; teal: root.teal
-            icon: "󰒺"
-            title: strings.t("deck.requestsAuto")
-            detail: root.deck.requestsAuto ? strings.t("deck.requestsAutoOn") : strings.t("deck.requestsAutoOff")
-            checked: !!root.deck.requestsAuto
-            onToggled: if (!root.locked) root.run(["deck", "requests", "auto", root.deck.requestsAuto ? "off" : "on"])
-          }
-          OptionTile {
-            visible: !!root.deck.voiceReady
-            Layout.fillWidth: true
-            wrap: true
-            amber: root.amber; teal: root.teal
-            icon: "󰔊"
-            title: strings.t("deck.voice")
-            detail: (root.deck.voice !== false ? strings.t("deck.voiceOn") : strings.t("deck.voiceOff")) + " " + strings.t("deck.voiceFriendly")
-            checked: root.deck.voice !== false
-            onToggled: if (!root.locked) root.run(["deck", "voice", root.deck.voice !== false ? "off" : "on"])
-          }
-          // Which voice reads them: step through with ‹ ›, each says hello.
-          RowLayout {
-            id: voiceRow
-            visible: !!root.deck.voiceReady && root.deck.voice !== false && (root.deck.voices || []).length > 1
-            Layout.fillWidth: true
-            Layout.leftMargin: 4; Layout.rightMargin: 4
-            spacing: 8
-            readonly property var list: root.deck.voices || []
-            readonly property int at: Math.max(0, list.findIndex(x => x.key === root.deck.voiceName))
-            readonly property var v: list[at] || null
-            function step(by) {
-              if (!list.length || root.locked) return
-              root.run(["deck", "voice", "use", list[(at + by + list.length) % list.length].key])
-            }
-            Label { text: strings.t("deck.voiceLabel").toUpperCase(); font.pixelSize: Style.font.caption; font.letterSpacing: 2; color: root.teal }
-            HeadLink { visible: !root.locked; glyph: "󰅁"; onTapped: voiceRow.step(-1) }
-            Label {
-              Layout.fillWidth: true
-              horizontalAlignment: Text.AlignHCenter
-              elide: Text.ElideRight
-              text: voiceRow.v ? (voiceRow.at === 0 ? "★ " : "") + voiceRow.v.name + "  ·  " + voiceRow.v.about : ""
-              font.pixelSize: Style.font.caption
-              color: root.amber
-            }
-            HeadLink { visible: !root.locked; glyph: "󰅂"; onTapped: voiceRow.step(1) }
-          }
-          Rectangle { Layout.fillWidth: true; Layout.topMargin: 2; height: 1; color: Util.alpha(root.teal, 0.18) }
-          // Last call: requests close in a while (the phones say when), or now.
-          // Locked, it only shows once one is set.
-          RowLayout {
-            visible: !!root.guests && (!root.locked || !!root.deck.lastCall)
-            Layout.fillWidth: true
-            spacing: 8
-            Label {
-              Layout.fillWidth: true
-              text: !root.deck.lastCall ? strings.t("deck.lastCall")
-                    : Date.now() / 1000 >= root.deck.lastCall ? strings.t("deck.requestsClosed")
-                    : strings.t("deck.closesAt").arg(new Date(root.deck.lastCall * 1000).toLocaleTimeString(Qt.locale(Commons.I18n.formatLocale), Locale.ShortFormat))
-              font.pixelSize: Style.font.caption; color: root.deck.lastCall ? root.amber : root.ink; opacity: root.deck.lastCall ? 1 : 0.7
-            }
-            HeadLink { visible: !root.locked && (!root.deck.lastCall); text: "15m"; onTapped: root.run(["deck", "requests", "lastcall", "15"]) }
-            HeadLink { visible: !root.locked && (!root.deck.lastCall); text: "30m"; onTapped: root.run(["deck", "requests", "lastcall", "30"]) }
-            HeadLink { visible: !root.locked && (!root.deck.lastCall); text: strings.t("deck.closeNow"); onTapped: root.run(["deck", "requests", "lastcall", "0"]) }
-            HeadLink { visible: !root.locked && (!!root.deck.lastCall); glyph: "󰑐"; text: strings.t("deck.reopen"); onTapped: root.run(["deck", "requests", "lastcall", "off"]) }
-          }
-          // Who's asked tonight: faces, names, how many asked and played (most played first).
-          Rectangle { visible: root.people.length > 0; Layout.fillWidth: true; Layout.topMargin: 2; height: 1; color: Util.alpha(root.teal, 0.18) }
-          RowLayout {
-            visible: root.people.length > 0
-            Layout.fillWidth: true
-            Label {
-              Layout.fillWidth: true
-              text: strings.t("deck.peopleTonight").arg(root.people.length).toUpperCase()
-              font.pixelSize: Style.font.caption; font.letterSpacing: 2; color: root.teal
-            }
-            // Start fresh: every guest, their selfies and requests go. Tap twice.
-            HeadLink {
-              visible: !root.locked
-              glyph: root.forgetArmed ? "󰀦" : "󰃢"
-              text: root.forgetArmed ? strings.t("deck.guestsForgetSure") : strings.t("deck.guestsForget")
-              onTapped: {
-                if (root.forgetArmed) { root.forgetArmed = false; root.run(["deck", "guests", "forget"]) }
-                else { root.forgetArmed = true; forgetDisarm.restart() }
-              }
-            }
-            Timer { id: forgetDisarm; interval: 4000; onTriggered: root.forgetArmed = false }
-          }
-          Label {
-            visible: root.people.length > 0 && !root.locked
-            Layout.fillWidth: true
-            wrapMode: Text.Wrap
-            text: strings.t("deck.guestsDropHint")
-            font.pixelSize: Style.font.caption - 1; opacity: 0.45
-          }
-          Flow {
-            visible: root.people.length > 0
-            Layout.fillWidth: true
-            spacing: 10
-            Repeater {
-              // Two rows; the rest behind a +N (tap it to see everyone).
-              model: root.people.length > 8 && !root.guestsAll ? root.people.slice(0, 7) : root.people.slice(0, 24)
-              delegate: Column {
-                id: guest
-                required property var modelData
-                required property int index
-                readonly property bool leader: (modelData.played || 0) > 0 && modelData.played === (root.people[0].played || 0)
-                width: 68
-                spacing: 3
-                Rectangle {
-                  anchors.horizontalCenter: parent.horizontalCenter
-                  width: 48; height: 48; radius: 24
-                  color: root.ground
-                  border.width: guest.leader ? 3 : 2
-                  border.color: guest.leader ? root.amber : root.teal
-                  Image {
-                    id: guestFace
-                    anchors.fill: parent; anchors.margins: 3
-                    source: (guest.modelData.photo || "") !== "" ? "file://" + guest.modelData.photo : ""
-                    fillMode: Image.PreserveAspectCrop
-                    asynchronous: true
-                    layer.enabled: true
-                    layer.effect: MultiEffect { maskEnabled: true; maskSource: guestMask }
-                  }
-                  Rectangle { id: guestMask; anchors.fill: guestFace; radius: width / 2; visible: false; layer.enabled: true }
-                  Label { anchors.centerIn: parent; visible: guestFace.status !== Image.Ready; text: (guest.modelData.name || "?").charAt(0).toUpperCase(); font.bold: true; color: root.teal }
-                  HoverHandler { id: guestHover }
-                  TapHandler { enabled: !root.locked; onLongPressed: root.dropArmed = guest.modelData.gid }
-                  // Drop this guest: hover (or press and hold) for the ✕.
-                  Rectangle {
-                    visible: !root.locked && (guestHover.hovered || root.dropArmed === guest.modelData.gid)
-                    anchors.right: parent.right; anchors.top: parent.top; anchors.margins: -5
-                    width: 20; height: 20; radius: 10
-                    color: dropHover.hovered ? Commons.Color.warning : root.ground
-                    border.width: 1; border.color: Commons.Color.warning
-                    Label { anchors.centerIn: parent; text: "󰅖"; font.family: "Iosevka Nerd Font Propo"; font.pixelSize: 11; color: dropHover.hovered ? root.ground : Commons.Color.warning }
-                    HoverHandler { id: dropHover; cursorShape: Qt.PointingHandCursor }
-                    TapHandler { onTapped: { root.dropArmed = ""; root.run(["deck", "guests", "drop", guest.modelData.gid]) } }
-                  }
-                }
-                Label { width: parent.width; horizontalAlignment: Text.AlignHCenter; text: guest.modelData.name; font.pixelSize: Style.font.caption; elide: Text.ElideRight }
-                Label {
-                  width: parent.width; horizontalAlignment: Text.AlignHCenter
-                  text: strings.t("deck.personCounts").arg(guest.modelData.asked).arg(guest.modelData.played)
-                  font.pixelSize: Style.font.caption - 1; opacity: 0.55
-                }
-              }
-            }
-            Item {
-              visible: root.people.length > 8 && !root.guestsAll
-              width: 68; height: 48
-              Rectangle {
-                anchors.horizontalCenter: parent.horizontalCenter
-                width: 48; height: 48; radius: 24
-                color: moreHover.hovered ? Util.alpha(root.teal, 0.14) : "transparent"
-                border.width: 1; border.color: Util.alpha(root.teal, 0.6)
-                Label { anchors.centerIn: parent; text: "+" + (root.people.length - 7); font.bold: true; color: root.teal }
-                HoverHandler { id: moreHover; cursorShape: Qt.PointingHandCursor }
-                TapHandler { onTapped: root.guestsAll = true }
-              }
-            }
-          }
-          Label {
-            visible: root.people.length > 12
-            text: strings.t("deck.requestsMore").arg(root.people.length - 12)
-            font.pixelSize: Style.font.caption; opacity: 0.5
-          }
-        }
-      }
 
       // ---- the Bloom
       Item {
