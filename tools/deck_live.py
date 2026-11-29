@@ -190,7 +190,7 @@ def soak(count=5):
 
 
 def mixnow():
-    """Mix now: into the next song at the next phrase."""
+    """Mix now: into the next song at the next phrase, twice running."""
     load(SONGS[1:4])
     if not wait_playing():
         return False, "nothing playing"
@@ -200,7 +200,21 @@ def mixnow():
     t = time.time()
     say("  ", sh(AL, "deck", "mixes", "now")[:80])
     seen, m = wait_mix(uid, secs=220)
-    return seen[-1] == "done", f"{m.get('style')}/{m.get('bars')} {seen[-1]} after {time.time() - t:.0f}s"
+    first = f"{m.get('style')}/{m.get('bars')} {seen[-1]} after {time.time() - t:.0f}s"
+    if seen[-1] != "done":
+        return False, first
+    # And again straight after, out of the song just mixed in: its beats are
+    # often too faint to hear a minute in, but were heard clearly as it came
+    # in, so this one is still a blend, not a cut.
+    if not wait_playing(40):
+        return False, first + "; then nothing playing"
+    uid = deck()["now"]["uid"]
+    time.sleep(20)
+    t = time.time()
+    say("  ", sh(AL, "deck", "mixes", "now")[:80])
+    seen, m = wait_mix(uid, secs=220)
+    return seen[-1] == "done" and m.get("style") != "cut", \
+        first + f"; then {m.get('style')}/{m.get('bars')} {seen[-1]} after {time.time() - t:.0f}s"
 
 
 def pause_mid_mix():

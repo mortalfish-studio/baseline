@@ -3226,6 +3226,32 @@ class LaptopVolumeTest(unittest.TestCase):
             self.assertEqual(al.deck_laptop_out(), {"kind": "headphones", "label": "Headphones", "volume": 35, "muted": False})
 
 
+class KeptGridTest(TempCase):
+    """A song's beats, once heard clearly, are remembered for a faint listen later."""
+
+    def setUp(self):
+        super().setUp()
+        self.patch("DECK_DETAILS", self.tmp / "deck-details.json")
+        self.patch("DECK_DETAILS_LOCK", self.tmp / "details.lock")
+        self.song = {"service": "beatport", "id": "1", "title": "A", "artist": "B", "bpm": 123}
+
+    def test_a_clear_grid_is_kept_and_given_back_at_the_catalogue_tempo(self):
+        al.mix_grid_keep(self.song, {"ok": True, "offset": 0.2188, "period": 0.48766, "sure": 0.74, "loud": -17})
+        kept = al.mix_grid_kept(self.song, {"loud": -12})
+        self.assertTrue(kept["kept"])
+        self.assertAlmostEqual(kept["period"], 60 / 123, places=4)
+        self.assertEqual(kept["loud"], -12)
+        self.assertTrue(al.mix_grid_clear(kept))
+
+    def test_a_faint_grid_is_not_kept(self):
+        al.mix_grid_keep(self.song, {"ok": True, "offset": 0.1, "period": 0.46, "sure": 0.1})
+        self.assertIsNone(al.mix_grid_kept(self.song))
+
+    def test_a_tempo_far_from_the_catalogue_stays_as_heard(self):
+        al.mix_grid_keep(self.song, {"ok": True, "offset": 0.1, "period": 0.5, "sure": 0.9})
+        self.assertEqual(al.mix_grid_kept(self.song)["period"], 0.5)
+
+
 class PartySafetyTest(unittest.TestCase):
     def setUp(self):
         al.DECK_STALL.clear()

@@ -5537,6 +5537,35 @@ def mix_grid_clear(grid):
     return bool(grid.get("ok")) and grid.get("sure", 0) >= MIX_SURE
 
 
+MIX_KEPT_TEMPO = 0.003         # a kept grid's tempo this close to the catalogue's takes the catalogue's
+
+
+def mix_grid_keep(song, grid):
+    """Remember where a song's beats fall once they've been heard clearly
+    (with its details), for a time it's playing a part without them."""
+    if not mix_grid_clear(grid) or grid.get("kept") or grid.get("period", 0) <= 0:
+        return
+    kept = (deck_details_read().get(deck_song_key(song)) or {}).get("grid")
+    if not isinstance(kept, list) or len(kept) < 3 or grid.get("sure", 0) > kept[2]:
+        deck_details_note(song, grid=[round(grid.get("offset") or 0, 4), round(grid["period"], 5), grid.get("sure", 0)])
+
+
+def mix_grid_kept(song, heard=None):
+    """The grid remembered for a song, as a reading (marked `kept`), or None.
+    Its tempo is the catalogue's when the two near enough agree: a tempo
+    heard over sixteen seconds is a little out, and that adds up over a
+    whole song. Its loudness is what was just heard."""
+    kept = (deck_details_read().get(deck_song_key(song)) or {}).get("grid")
+    if not isinstance(kept, list) or len(kept) < 3 or not kept[1] or kept[1] <= 0:
+        return None
+    period, listed = kept[1], song.get("bpm") or 0
+    if listed > 0 and abs(60 / period - listed) / listed <= MIX_KEPT_TEMPO:
+        period = 60 / listed
+    return {"ok": True, "offset": kept[0] % period, "period": round(period, 5), "bpm": round(60 / period, 2),
+            "sure": kept[2], "loud": (heard or {}).get("loud"), "kept": True,
+            "listed": listed > 0 and abs(period - 60 / listed) < 1e-9}
+
+
 def deck_mix_cue(a, b, live, idle, url_b, say, route=None, wanted=lambda: True, style=None, bars=0, chosen=False,
                  soon=False):
     """deck_mix's work: hear both songs' beats, cue b silently on the idle
@@ -5547,11 +5576,19 @@ def deck_mix_cue(a, b, live, idle, url_b, say, route=None, wanted=lambda: True, 
         return None
     grid_a = mix_op(live, {"type": "grid", "bpm": a["bpm"], "seconds": MIX_LISTEN}, timeout=MIX_LISTEN + 10)
     say("grid a", grid_a)
+    # Its beats heard more clearly before (as it was mixed in, say) still stand,
+    # and place them better than a listen part way through: taken when this
+    # listen is faint, or when the tempo is the catalogue's (so nothing drifts).
+    kept = mix_grid_kept(a, grid_a)
+    if kept and kept["sure"] > grid_a.get("sure", 0) and (kept["listed"] or not mix_grid_clear(grid_a)):
+        say("grid a as kept", kept)
+        grid_a = kept
     if not mix_grid_clear(grid_a) and wanted():
         # A breakdown, most likely: listen again a little further on.
         again = mix_op(live, {"type": "grid", "bpm": a["bpm"], "seconds": MIX_LISTEN}, timeout=MIX_LISTEN + 10)
         say("grid a again", again)
         grid_a = again if again.get("sure", 0) > grid_a.get("sure", 0) else grid_a
+    mix_grid_keep(a, grid_a)
     if not wanted():
         say("not wanted any more")
         return None
@@ -5585,6 +5622,7 @@ def deck_mix_cue(a, b, live, idle, url_b, say, route=None, wanted=lambda: True, 
         again = mix_op(idle, {"type": "grid", "bpm": b["bpm"], "seconds": MIX_LISTEN}, timeout=MIX_LISTEN + 10)
         say("grid b again", again)
         grid_b = again if again.get("sure", 0) > grid_b.get("sure", 0) else grid_b
+    mix_grid_keep(b, grid_b)
     if not wanted():
         say("not wanted any more")
         return None
@@ -5619,7 +5657,7 @@ def deck_mix_cue(a, b, live, idle, url_b, say, route=None, wanted=lambda: True, 
         say("too short to mix out of", length_a)
         return None
     # Where a song's beats fall was a guess: the first check comes sooner, to put it right.
-    unsure = not (clear(grid_a) and clear(grid_b))
+    unsure = not (clear(grid_a) and clear(grid_b)) or bool(grid_a.get("kept"))
     def cue(plan):
         cued = mix_op(idle, {"type": "cue", "time": plan["entry"], "rate": plan["rate"]}, timeout=10)
         look = mix_op(live, {"type": "look"})
