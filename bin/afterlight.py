@@ -5378,7 +5378,13 @@ def mix_plan(a, b, length_a, offset_a, offset_b, beat_a=None, beat_b=None, style
                 picked = option[:5] + [early, option[6]]
                 break
         else:
-            if picked[5] < soonest:
+            # Very near the end (Play pressed after a pause in the song's last
+            # minute): four bars from the next bar line, if even that fits.
+            option = fit(4) if bars not in MIX_LENGTHS[1:] else None
+            soon4 = offset_a + math.ceil((soonest - offset_a) / bar) * bar
+            if option and soon4 <= option[6]:
+                picked = option[:5] + [soon4, option[6]]
+            elif picked[5] < soonest:
                 return None
     elif a.get("out"):
         # The takeover on the point picked in the old song, on its phrase;
@@ -5718,7 +5724,8 @@ def deck_mix_cue(a, b, live, idle, url_b, say, route=None, wanted=lambda: True, 
         plan = mix_plan(a, b, length_a, heard(grid_a, "offset", a) or 0, heard(grid_b, "offset", b) or 0,
                         heard(grid_a, "period", a), heard(grid_b, "period", b),
                         style=style if blend else "cut", bars=0,
-                        soonest=(look_a.get("time") or 0) + 10, notbefore=(look_a.get("time") or 0) + 10)
+                        soonest=(look_a.get("time") or 0) + (7 if quick else 10),
+                        notbefore=(look_a.get("time") or 0) + (7 if quick else 10))
         if not plan:
             say("too short to mix out of", length_a)
             return None

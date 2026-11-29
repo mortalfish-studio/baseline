@@ -250,9 +250,13 @@ def pause_mid_mix():
         while time.time() < end and (deck().get("now") or {}).get("uid") != coming:
             time.sleep(1)
         on = (deck().get("now") or {}).get("uid") == coming and bool(wait_playing(60))
+        how = mix()
+        mixed = how.get("stage") in ("out", "done") and how.get("style")
         return held and on and len(sounding()) == 1, \
             f"before {before} paused {paused} resumed {after} with {left:.0f}s left; then the next song " \
-            f"{'started' if on else 'never started'}, sounding {sounding()}"
+            f"{'started' if on else 'never started'} " \
+            f"({'mixed in, ' + str(how.get('style')) + '/' + str(how.get('bars')) if mixed else 'the plain way'}), " \
+            f"sounding {sounding()}"
     seen2, m2 = wait_mix(uid, secs=320)
     return held and seen2[-1] == "done", \
         f"before {before} paused {paused} resumed {after}; then {seen2[-1]} {m2.get('style')}/{m2.get('bars')}"

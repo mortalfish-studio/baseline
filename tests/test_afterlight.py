@@ -3258,6 +3258,14 @@ class KeptGridTest(TempCase):
         self.assertIsNone(d["now"])
         self.assertEqual([x["uid"] for x in d["set"]], ["new"])
 
+    def test_near_the_end_a_mix_still_fits_in_four_bars(self):
+        a, b = {**self.song, "bpm": 125}, {**self.song, "id": "2", "bpm": 125}
+        plan = al.mix_plan(a, b, 400, 0, 0, 0.48, 0.48, style="filter", soonest=372)
+        self.assertEqual(plan["bars"], 4)
+        self.assertGreaterEqual(plan["start"], 372)
+        self.assertLess(plan["start"] + plan["seconds"], 400)
+        self.assertIsNone(al.mix_plan(a, b, 400, 0, 0, 0.48, 0.48, style="filter", soonest=392))
+
     def test_a_faint_grid_is_not_kept(self):
         al.mix_grid_keep(self.song, {"ok": True, "offset": 0.1, "period": 0.46, "sure": 0.1})
         self.assertIsNone(al.mix_grid_kept(self.song))
