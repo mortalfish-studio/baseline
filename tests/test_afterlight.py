@@ -2264,6 +2264,12 @@ class MixTests(TempCase):
         self.assertTrue(al.mix_grid_placed({"ok": True, "sure": 0.5}))
         self.assertFalse(al.mix_grid_placed({"ok": True, "sure": 0.4}))              # heard half a beat out, this faint
 
+    def test_a_cut_brief_ends_on_a_whole_word(self):
+        brief = "music that grows from Movin' To The Sun (Extended Mix) and on"
+        self.assertEqual(al.deck_origin_tidy("✦ " + brief[:50]), "✦ music that grows from Movin' To The Sun…")
+        self.assertEqual(al.deck_origin_tidy("✦ Sunday barbecue"), "✦ Sunday barbecue")
+        self.assertEqual(al.deck_origin_tidy("Coldplay Essentials"), "Coldplay Essentials")
+
     def test_the_tempo_that_holds_together_places_the_beats(self):
         f = lambda bpm, offset, sure, split: {"bpm": bpm, "offset": offset, "sure": sure, "split": split, "weak": sure}
         # A busy intro led the search off (128.94): the catalogue's 124 holds together.
@@ -2284,6 +2290,14 @@ class MixTests(TempCase):
         between = {"ok": True, "offset": 0.2, "period": 60 / 127.5, "bpm": 127.5, "sure": 0.8, "split": 0.003,
                    "folds": [f(127.0, 0.1, 0.5, 0.06), f(128.0, 0.3, 0.5, 0.06)]}
         self.assertEqual((al.mix_grid_listed(between, {"bpm": 128})["bpm"], al.mix_grid_listed(between, {"bpm": 128})["true"]), (127.5, True))
+        # A hair off the catalogue's (heard live: a "124" at 124.25, creeping 17 ms over the hearing): the search's find.
+        hair = {"ok": True, "offset": 0.21, "period": 60 / 124.25, "bpm": 124.25, "sure": 0.6, "split": 0.003,
+                "folds": [f(123.0, 0.3, 0.3, 0.1), f(124.0, 0.4633, 0.64, 0.017), f(125.0, 0.2, 0.3, 0.08)]}
+        self.assertEqual((al.mix_grid_listed(hair, {"bpm": 124})["bpm"], al.mix_grid_listed(hair, {"bpm": 124})["true"]), (124.25, True))
+        # ...not when the search's doesn't hold plainly better, or the catalogue's barely creeps.
+        self.assertEqual(al.mix_grid_listed({**hair, "split": 0.012}, {"bpm": 124})["bpm"], 124.0)
+        steady = {**hair, "folds": [f(124.0, 0.4633, 0.64, 0.005)]}
+        self.assertEqual(al.mix_grid_listed(steady, {"bpm": 124})["bpm"], 124.0)
         # Nothing holds (a breakdown): the catalogue's, unconfirmed.
         none = {**out, "split": 0.2, "folds": [f(123.0, 0.31, 0.2, 0.2), f(124.0, 0.326, 0.2, 0.15)]}
         self.assertEqual((al.mix_grid_listed(none, {"bpm": 123})["bpm"], al.mix_grid_listed(none, {"bpm": 123})["true"]), (123.0, False))
@@ -3387,6 +3401,14 @@ class KeptGridTest(TempCase):
         self.assertGreaterEqual(plan["start"], 372)
         self.assertLess(plan["start"] + plan["seconds"], 400)
         self.assertIsNone(al.mix_plan(a, b, 400, 0, 0, 0.48, 0.48, style="filter", soonest=392))
+
+    def test_a_tempo_a_hair_off_replaces_the_whole_one_kept(self):
+        al.mix_grid_keep(self.song, {"ok": True, "offset": 0.2, "period": 60 / 123, "sure": 0.7, "true": True})
+        al.mix_grid_keep(self.song, {"ok": True, "offset": 0.1, "period": 60 / 123.25, "sure": 0.5, "true": True})
+        self.assertAlmostEqual(al.mix_grid_kept(self.song)["period"], 60 / 123.25, places=4)
+        # ...and a fainter hearing on the whole one doesn't take it back.
+        al.mix_grid_keep(self.song, {"ok": True, "offset": 0.3, "period": 60 / 123, "sure": 0.45, "true": True})
+        self.assertAlmostEqual(al.mix_grid_kept(self.song)["period"], 60 / 123.25, places=4)
 
     def test_a_faint_grid_is_not_kept(self):
         al.mix_grid_keep(self.song, {"ok": True, "offset": 0.1, "period": 0.46, "sure": 0.1})

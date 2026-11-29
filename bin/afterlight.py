@@ -5591,6 +5591,8 @@ MIX_LISTED_TEMPO = 0.004       # a heard tempo this close to the catalogue's is 
 MIX_SPLIT = 0.03               # seconds: a hearing's two halves put the beats this close on the song's real tempo
 MIX_SPLIT_TIGHT = 0.012        # ...this close for a tempo that isn't the catalogue's to be the song's
 MIX_SPLIT_LOOSE = 0.04         # ...and only when the catalogue's puts them at least this far apart
+MIX_SPLIT_DRIFT = 0.008        # the catalogue's holds, but drifts this much over a hearing: a song a hair off a whole number
+MIX_TEMPO_HAIR = 0.6           # ...when the search finds one within this many beats a minute that holds twice as tightly
 
 
 def mix_tempos(song):
@@ -5630,6 +5632,14 @@ def mix_grid_listed(grid, song, at=None):
         # Another tempo only when it holds tightly and the catalogue's plainly doesn't.
         other = min((f for f in held if f is not mine and f["split"] <= MIX_SPLIT_TIGHT), key=lambda f: f["split"], default=None)
         loose = mine is None or mine.get("split", 1) >= MIX_SPLIT_LOOSE
+        # A song a hair off the catalogue's (124.25): the catalogue's holds, but
+        # the beats creep along it (2 ms a second, a sixteenth of a beat over a
+        # mix), and the search's own find, right beside it, holds twice as tightly.
+        found = grid.get("bpm") or 0
+        hair = (mine is not None and mine.get("split", 0) >= MIX_SPLIT_DRIFT and 0.05 <= abs(found - listed) <= MIX_TEMPO_HAIR
+                and grid.get("split", 1) <= mine["split"] / 2 and grid.get("sure", 0) >= MIX_SURE)
+        if hair:
+            return {k: v for k, v in {**grid, "true": True}.items() if k != "folds"}
         if mine in held or not loose:
             pick = mine
         elif other:
@@ -5663,7 +5673,10 @@ def mix_grid_keep(song, grid):
     kept = (deck_details_read().get(deck_song_key(song)) or {}).get("grid")
     old = isinstance(kept, list) and len(kept) >= 3
     held, was = bool(grid.get("true")), bool(old and len(kept) > 3 and kept[3])
-    if not old or (held and not was) or (held == was and grid.get("sure", 0) > kept[2]):
+    # Held before on a whole tempo, now on one a hair off it: that's the song's (the whole one only held loosely).
+    bpm = 60 / grid["period"]
+    moved = bool(old and held and was and kept[1] > 0 and abs(bpm - 60 / kept[1]) > 0.04 and abs(bpm - round(bpm)) > 0.04)
+    if not old or (held and not was) or moved or (held == was and grid.get("sure", 0) > kept[2]):
         deck_details_note(song, grid=[round(grid.get("offset") or 0, 4), round(grid["period"], 5), grid.get("sure", 0),
                                       1 if held else 0])
 
@@ -5717,6 +5730,10 @@ def deck_mix_cue(a, b, live, idle, url_b, say, route=None, wanted=lambda: True, 
     kept = mix_grid_kept(a, grid_a)
     here = mix_grid_placed(grid_a) or (grid_a.get("true") and grid_a.get("sure", 0) >= MIX_SURE / 2
                                        and not (kept and kept["true"]))
+    # Held here on another tempo than the kept grid's (a song a hair off a whole
+    # number, kept on the whole one): the kept one creeps, and can't place beats minutes on.
+    if not here and kept and grid_a.get("true") and grid_a.get("sure", 0) >= MIX_SURE and grid_a.get("period", 0) > 0:
+        here = abs(60 / grid_a["period"] - kept["bpm"]) > 0.04
     if kept and not here and (kept["true"] or kept["sure"] >= grid_a.get("sure", 0)):
         say("grid a as kept", kept)
         grid_a = kept
@@ -7672,6 +7689,14 @@ def deck_load_set(name, replace=False):
     return True
 
 
+def deck_origin_tidy(origin):
+    """A song's origin, to read: a brief is kept to its first 50 characters,
+    which can stop mid-word; end it on a whole word and say there was more."""
+    if origin.startswith("✦ ") and len(origin) >= 52 and " " in origin[2:]:
+        return origin.rstrip().rsplit(" ", 1)[0].rstrip(" ,;:(-") + "…"
+    return origin
+
+
 def deck_set_list():
     """Saved sets, each with what's in it: how long, which services, and
     where its songs came from (playlists, albums, a brief), most first."""
@@ -7685,7 +7710,7 @@ def deck_set_list():
         out.append({"name": s["name"], "saved": s.get("saved", 0), "count": len(s["songs"]),
                     "minutes": round(sum(details.get(deck_song_key(x), {}).get("length", 0) for x in s["songs"]) / 60),
                     "services": [f"{n} {c}" for n, c in services.most_common() if n],
-                    "from": [o for o, _ in origins.most_common() if o][:3] + (["search"] if origins.get("") else []),
+                    "from": [deck_origin_tidy(o) for o, _ in origins.most_common() if o][:3] + (["search"] if origins.get("") else []),
                     "thumbs": [x.get("thumb", "") for x in s["songs"][:4]]})
     return out
 

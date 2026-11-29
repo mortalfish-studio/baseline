@@ -1942,7 +1942,7 @@ Item {
                     id: saved
                     required property var modelData
                     width: found.width
-                    height: 66
+                    height: Math.max(66, savedText.implicitHeight + 12)
                     radius: Style.cornerRadius > 0 ? 4 : 0
                     color: savedHover.hovered ? Util.alpha(root.ink, 0.05) : "transparent"
                     RowLayout {
@@ -1959,6 +1959,7 @@ Item {
                         }
                       }
                       ColumnLayout {
+                        id: savedText
                         Layout.fillWidth: true
                         spacing: 0
                         Label { Layout.fillWidth: true; text: saved.modelData.name; font.bold: true; font.pixelSize: Style.font.caption }
@@ -1970,14 +1971,28 @@ Item {
                           font.pixelSize: Style.font.caption
                           opacity: 0.6
                         }
-                        // Where it came from: its services, and the playlists, albums or brief behind it.
+                        // Where it came from: its services, then (a line to itself) the playlists, albums or brief behind it.
                         Label {
                           Layout.fillWidth: true
                           text: (saved.modelData.services || []).join(" · ")
-                                + ((saved.modelData.from || []).length ? "  ·  " + strings.t("deck.from").arg((saved.modelData.from || []).join(", ")) : "")
                           font.pixelSize: Style.font.caption
                           color: root.teal
                           opacity: 0.8
+                          elide: Text.ElideRight
+                        }
+                        Label {
+                          id: savedFrom
+                          Layout.fillWidth: true
+                          visible: (saved.modelData.from || []).length > 0
+                          text: strings.t("deck.from").arg((saved.modelData.from || []).join("  ·  "))
+                          font.pixelSize: Style.font.caption
+                          color: root.teal
+                          opacity: 0.6
+                          wrapMode: Text.WordWrap
+                          maximumLineCount: 2
+                          elide: Text.ElideRight
+                          // Still too long for the line: the whole of it on hover.
+                          HoverHandler { onHoveredChanged: root.hint(savedFrom, savedFrom.truncated ? savedFrom.text : "", hovered) }
                         }
                       }
                       RoundButton {
@@ -2122,49 +2137,8 @@ Item {
                   border.width: 2
                   border.color: nowDrop.containsDrag ? root.teal : Util.alpha(root.amber, root.deck.playing ? 0.9 : 0.35)
                 }
-                // Through a mix, the song going out stays underneath until the new one has covered it.
-                CrossCover { anchors.fill: parent; url: root.mixLive && root.mixSongA ? root.mixSongA.thumb || "" : root.now ? root.now.thumb || "" : ""; size: 176; glyph: "󰎆"; radius: 12 }
-                // In a mix, the new song's cover: a card in the corner while it's lined
-                // up, then blooming in over the old one, a step on each bar (CoverBloom),
-                // until it covers it on the last.
-                CoverBloom {
-                  anchors.fill: parent
-                  visible: root.mixLive && !!root.mixSongB && root.mixTimed
-                  opacity: root.mixHeard ? 1 : 0
-                  Behavior on opacity { NumberAnimation { duration: Style.duration(500); easing.type: Easing.OutCubic } }
-                  size: 176
-                  startMs: root.mixInfo.startMs || 0
-                  endMs: root.mixInfo.endMs || 0
-                  bars: root.mixInfo.bars || 16
-                  Cover {
-                    anchors.fill: parent
-                    size: 176
-                    radius: 12
-                    url: root.mixSongB ? (root.mixSongB.thumb || "") : ""
-                  }
-                }
-                Item {
-                  id: mixPip
-                  visible: opacity > 0.01
-                  opacity: root.mixLive && !!root.mixSongB && !root.mixHeard ? 1 : 0
-                  Behavior on opacity { NumberAnimation { duration: Style.duration(500); easing.type: Easing.OutCubic } }
-                  readonly property real cardSize: 176 * 0.36
-                  width: cardSize; height: cardSize
-                  x: 176 - width - 8; y: 176 - height - 8
-                  Rectangle {
-                    anchors.fill: parent; anchors.margins: -3
-                    radius: 10
-                    color: root.ground
-                    border.width: 2
-                    border.color: root.teal
-                  }
-                  Cover {
-                    anchors.fill: parent
-                    size: Math.round(mixPip.cardSize)
-                    radius: 8
-                    url: root.mixSongB ? (root.mixSongB.thumb || "") : ""
-                  }
-                }
+                // Through a mix the new song's cover fades in over the old one (MixCover).
+                MixCover { anchors.fill: parent; url: root.now ? root.now.thumb || "" : ""; size: 176; glyph: "󰎆"; radius: 12 }
                 DropArea {
                   id: nowDrop
                   anchors.fill: parent
@@ -2322,8 +2296,9 @@ Item {
                     on: root.deck.micViz === true
                     onTapped: root.run(["deck", "mic", root.deck.micViz ? "off" : "on"])
                   }
+                  // Not while the big cover is already showing it coming in.
                   Cover {
-                    visible: mixRow.shown
+                    visible: mixRow.shown && !root.mixHeard
                     Layout.preferredWidth: 20; Layout.preferredHeight: 20
                     size: 20
                     radius: 4
@@ -4594,27 +4569,10 @@ Item {
               shadowScale: 1.02 + stageView.bass * 0.03
               autoPaddingEnabled: true
             }
-            CrossCover { anchors.fill: parent; size: stageView.big; radius: stageCoverShadow.radius; live: stageView.visible
-                         url: root.mixLive && root.mixSongA ? root.mixSongA.thumb || "" : root.now ? root.now.thumb || "" : root.setDone ? root.lastPlayed.thumb || "" : ""
-                         opacity: root.now ? 1 : 0.55
-                         Behavior on opacity { NumberAnimation { duration: Style.duration(400); easing.type: Easing.OutCubic } } }
-            // A mix, as on the Deck: the new song's cover blooming in over the old, a step on each bar.
-            CoverBloom {
-              anchors.fill: parent
-              visible: stageView.visible && root.mixLive && !!root.mixSongB && root.mixTimed
-              opacity: root.mixHeard ? 1 : 0
-              Behavior on opacity { NumberAnimation { duration: Style.duration(500); easing.type: Easing.OutCubic } }
-              size: stageView.big
-              startMs: root.mixInfo.startMs || 0
-              endMs: root.mixInfo.endMs || 0
-              bars: root.mixInfo.bars || 16
-              Cover {
-                anchors.fill: parent
-                size: Math.round(stageView.big)
-                radius: stageCoverShadow.radius
-                url: root.mixSongB ? (root.mixSongB.thumb || "") : ""
-              }
-            }
+            MixCover { anchors.fill: parent; size: Math.round(stageView.big); radius: stageCoverShadow.radius; live: stageView.visible
+                       url: root.now ? root.now.thumb || "" : root.setDone ? root.lastPlayed.thumb || "" : ""
+                       opacity: root.now ? 1 : 0.55
+                       Behavior on opacity { NumberAnimation { duration: Style.duration(400); easing.type: Easing.OutCubic } } }
           }
           // A guest's request playing: their face, big, on the cover's corner,
           // glowing a little and moving with the music.
@@ -5955,6 +5913,75 @@ Item {
         NumberAnimation { target: cross.back; property: "scale"; to: 1; duration: Style.duration(1400); easing.type: Easing.OutCubic }
       }
       ScriptAction { script: { cross.aFront = !cross.aFront; cross.back.opacity = 0 } }
+    }
+  }
+
+  // The big cover. Through a mix the new song's cover fades in over the old
+  // one as the blend goes, and stays put while the cover underneath changes to
+  // it, so nothing flicks back at the handover.
+  component MixCover: Item {
+    id: mc
+    property string url: ""             // the song playing
+    property int size: 48
+    property real radius: 0
+    property string glyph: "󰎈"
+    property bool live: true
+    readonly property bool mixing: root.mixLive && root.mixTimed && !!root.mixSongA && !!root.mixSongB
+    readonly property real share: {
+      if (!mixing || !root.mixHeard) return 0
+      const s = root.mixShare
+      return s * s * (3 - 2 * s)
+    }
+    property string fromUrl: ""         // the cover going out, kept through the mix
+    property string toUrl: ""           // the one coming in
+    property real level: 0              // how much of the new one shows
+    property bool settled: true         // no mix: just the song playing
+    property bool holding: false        // the mix is over: the new cover stays on top until the one under it has changed
+    property int waits: 0
+    // The share only ever grows through a mix: a sudden drop is the mix ending
+    // (its share goes a moment before the mix says it's over), not a step back.
+    function sync() {
+      if (mixing && (settled || share >= level - 0.2)) {
+        grace.stop()
+        fromUrl = root.mixSongA.thumb || ""; toUrl = root.mixSongB.thumb || ""
+        holding = false; settled = false; level = share
+      } else if (!settled && !grace.running) grace.start()
+    }
+    onMixingChanged: sync()
+    onShareChanged: sync()
+    // The song changes hands a moment before or after the mix says so: wait it out before deciding the mix is over.
+    Timer {
+      id: grace
+      interval: 600
+      onTriggered: {
+        if (mc.mixing) return
+        if (mc.url === mc.toUrl && mc.level > 0.5) { mc.waits = 0; mc.level = 1; mc.holding = true }
+        else mc.level = 0
+        mc.settled = true
+      }
+    }
+    CrossCover {
+      id: under
+      anchors.fill: parent
+      size: mc.size; radius: mc.radius; glyph: mc.glyph
+      live: mc.live && !mc.holding
+      url: mc.settled ? mc.url : mc.fromUrl
+    }
+    Cover {
+      id: over
+      anchors.fill: parent
+      size: mc.size; radius: mc.radius; glyph: mc.glyph
+      color: "transparent"
+      url: mc.toUrl
+      visible: opacity > 0.004 && mc.live
+      opacity: mc.level
+      Behavior on opacity { NumberAnimation { duration: Style.duration(300) } }
+    }
+    // Let go once the cover underneath is the same picture (or after a few seconds anyway).
+    Timer {
+      running: mc.holding
+      interval: 100; repeat: true
+      onTriggered: if ((under.front.url === mc.toUrl && under.front.ready && !under.pending) || ++mc.waits > 50) { mc.holding = false; mc.level = 0 }
     }
   }
 
