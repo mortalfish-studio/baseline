@@ -2897,6 +2897,29 @@ def beatport_press_play(url, wait=20, first=False):
             return True
         bar = beatport_bridge({"type": "page", "op": {"type": "probe", "region": "bar", "filter": "^/track/"}}, timeout=3) or {}
         return any(re.search(rf"/track/[^/]+/{track.group(1)}$", str(i.get("href", ""))) for i in bar.get("items", []))
+    full, tries = [None], [0]
+    def whole():
+        """Not just its sample: pressed before the page has settled, Beatport's
+        Play starts the two-minute sample of a track it streams in full (seen
+        many times: a 5-6 minute song that played 2:00, then nothing; no mix
+        could be made from it). What plays is checked against the track's
+        real length; a sample is stopped and Play pressed again, a few times."""
+        if not track or tries[0] >= 4:
+            return True
+        if full[0] is None:
+            t = beatport_next_data(target).get("track") or {}
+            ms = t.get("length") or t.get("track_length_ms") or t.get("length_ms") or 0
+            full[0] = round(ms / 1000) if isinstance(ms, int) and ms > 1000 else 0
+        time.sleep(1.0)
+        media = next((m for m in mix_op("a", {"type": "state"}, timeout=4).get("media", []) if not m.get("paused")), None)
+        heard = (media or {}).get("duration") or 0
+        if not (full[0] and 0 < heard <= 150 and full[0] > heard + 45):
+            return True
+        tries[0] += 1
+        mix_log("the sample started, not the song: pressing Play again", target.rsplit("/", 2)[-2], {"plays": heard, "is": full[0]})
+        mix_op("a", {"type": "pause"}, timeout=4)
+        time.sleep(1.5 + tries[0])
+        return False
     while time.time() < deadline:
         reply = beatport_bridge({"type": "page", "op": {"type": "probe", "region": "page", "filter": "^play-button$|^/release/"}}, timeout=3) or {}
         here = str(reply.get("url", "")).split("#")[0].split("?")[0].rstrip("/")
@@ -2914,15 +2937,20 @@ def beatport_press_play(url, wait=20, first=False):
         there = bool(re.search(rf"/track/[^/]+/{track.group(1)}$", here)) if track else here == target
         if there and drawn and any(i.get("testid") == "play-button" for i in items):
             if beatport_player_playing() and right_track():
-                return True
+                if whole():
+                    return True
+                deadline = max(deadline, time.time() + 12)
+                continue
             beatport_bridge({"type": "page", "op": {"type": "click", "testid": "^play-button$", "region": "page",
                                                     **({"first": True} if first else {})}}, timeout=3)
             for _ in range(8):
                 time.sleep(0.5)
                 if beatport_player_playing():
                     if right_track():
-                        return True
-                    break               # something else started: press the track's own Play again
+                        if whole():
+                            return True
+                        deadline = max(deadline, time.time() + 12)
+                    break               # something else (or only its sample) started: press the track's own Play again
         else:
             time.sleep(0.5)
     return False
