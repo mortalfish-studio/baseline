@@ -5135,7 +5135,7 @@ MIX_RATE_MAX = 0.06            # tempo matched (keylocked) up to 6%; past that, 
 MIX_KILL = -26                 # dB: a band "off"
 MIX_TAIL = 2.0                 # seconds of the outgoing song kept clear after a mix
 MIX_LISTEN = 16                # seconds each deck is heard for, to find its beats
-MIX_LISTEN_KNOWN = 4           # ...or only this long (for its loudness), when where they fall is already known
+MIX_LISTEN_KNOWN = 8           # ...or half as long, when their tempo is already known and only where they fall is wanted
 MIX_LENGTH_SLACK = 4           # seconds a song's length may differ from the catalogue's
 MIX_SURE = 0.35                # how clearly the kicks must fold onto the beat to blend on it
 MIX_FAIR_TEMPO = 0.012         # ...or half as clearly, with the tempo heard within 1.2% of the catalogue's
@@ -5600,16 +5600,18 @@ def deck_mix_cue(a, b, live, idle, url_b, say, route=None, wanted=lambda: True, 
         return MIX_LISTEN_KNOWN if kept and kept["listed"] and mix_grid_clear(kept) else MIX_LISTEN
     secs = listen(a)
     grid_a = mix_op(live, {"type": "grid", "bpm": a["bpm"], "seconds": secs}, timeout=secs + 10)
-    if secs < MIX_LISTEN:
-        grid_a["sure"] = 0          # too short a hearing to place beats by: the kept grid stands
     say("grid a", grid_a)
-    # Its beats heard more clearly before (as it was mixed in, say) still stand,
-    # and place them better than a listen part way through: taken when this
-    # listen is faint, or when the tempo is the catalogue's (so nothing drifts).
+    # Heard clearly here, the beats are placed by this hearing: it's where the
+    # mix will be. (The grid kept from the song's start was tried first, and
+    # over a whole set put the beats up to a fifth of a second out: a tempo
+    # a hair off the catalogue's adds up over five minutes.) The kept grid is
+    # for a hearing too faint to place them, and lends its tempo to a short one.
     kept = mix_grid_kept(a, grid_a)
-    if kept and kept["sure"] > grid_a.get("sure", 0) and (kept["listed"] or not mix_grid_clear(grid_a)):
+    if kept and not mix_grid_clear(grid_a):
         say("grid a as kept", kept)
         grid_a = kept
+    elif kept and secs < MIX_LISTEN:
+        grid_a = {**grid_a, "period": kept["period"], "bpm": kept["bpm"]}
     if not mix_grid_clear(grid_a) and wanted():
         # A breakdown, most likely: listen again a little further on.
         again = mix_op(live, {"type": "grid", "bpm": a["bpm"], "seconds": MIX_LISTEN}, timeout=MIX_LISTEN + 10)
@@ -5654,6 +5656,7 @@ def deck_mix_cue(a, b, live, idle, url_b, say, route=None, wanted=lambda: True, 
     grid_b = mix_op(idle, {"type": "grid", "bpm": b["bpm"], "seconds": secs}, timeout=secs + 10)
     say("grid b", grid_b)
     if secs < MIX_LISTEN:
+        # Heard from its start, where the kept grid was heard too: that one stands.
         grid_b = mix_grid_kept(b, grid_b)
         say("grid b as kept", grid_b)
     if not mix_grid_clear(grid_b) and wanted():
