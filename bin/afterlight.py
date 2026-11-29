@@ -2910,14 +2910,29 @@ def beatport_press_play(url, wait=20, first=False):
             t = beatport_next_data(target).get("track") or {}
             ms = t.get("length") or t.get("track_length_ms") or t.get("length_ms") or 0
             full[0] = round(ms / 1000) if isinstance(ms, int) and ms > 1000 else 0
-        time.sleep(1.0)
-        media = next((m for m in mix_op("a", {"type": "state"}, timeout=4).get("media", []) if not m.get("paused")), None)
-        heard = (media or {}).get("duration") or 0
-        if not (full[0] and 0 < heard <= 150 and full[0] > heard + 45):
+        if not full[0]:
+            return True
+        # What's playing takes a moment to say how long it is.
+        heard = 0
+        for _ in range(8):
+            time.sleep(0.5)
+            media = next((m for m in mix_op("a", {"type": "state"}, timeout=4).get("media", []) if not m.get("paused")), None)
+            heard = (media or {}).get("duration") or 0
+            if heard > 0:
+                break
+        if not (0 < heard <= 150 and full[0] > heard + 45):
             return True
         tries[0] += 1
-        mix_log("the sample started, not the song: pressing Play again", target.rsplit("/", 2)[-2], {"plays": heard, "is": full[0]})
-        mix_op("a", {"type": "pause"}, timeout=4)
+        again = tries[0] % 2 == 0
+        mix_log("the sample started, not the song: " + ("loading the page again" if again else "pressing Play again"),
+                target.rsplit("/", 2)[-2], {"plays": heard, "is": full[0]})
+        # Stopped with the page's own Pause: pausing the player behind its back
+        # left the page showing it playing, and Play was then never pressed again.
+        beatport_bridge({"type": "page", "op": {"type": "click", "label": "^Pause$", "region": "bar"}}, timeout=4)
+        if again:
+            # Play pressed again only carried the sample on: the page afresh, then.
+            beatport_bridge({"type": "open", "url": target, "play": False})
+            time.sleep(3)
         time.sleep(1.5 + tries[0])
         return False
     while time.time() < deadline:
@@ -2939,7 +2954,7 @@ def beatport_press_play(url, wait=20, first=False):
             if beatport_player_playing() and right_track():
                 if whole():
                     return True
-                deadline = max(deadline, time.time() + 12)
+                deadline = max(deadline, time.time() + 16)
                 continue
             beatport_bridge({"type": "page", "op": {"type": "click", "testid": "^play-button$", "region": "page",
                                                     **({"first": True} if first else {})}}, timeout=3)
@@ -2949,7 +2964,7 @@ def beatport_press_play(url, wait=20, first=False):
                     if right_track():
                         if whole():
                             return True
-                        deadline = max(deadline, time.time() + 12)
+                        deadline = max(deadline, time.time() + 16)
                     break               # something else (or only its sample) started: press the track's own Play again
         else:
             time.sleep(0.5)
@@ -4351,6 +4366,7 @@ DECK = STATE.parent / "deck.json"
 DECK_NOW = STATE.parent / "deck-now.json"
 DECK_LOCK = STATE.parent / "deck.lock"
 DECK_RUN_LOCK = STATE.parent / "deck-run.lock"
+DECK_MIX_LOCK = STATE.parent / "deck-mix.lock"
 DECK_DETAILS = STATE.parent / "deck-details.json"     # each song's length, tempo, key and energy
 DECK_DETAILS_LOCK = STATE.parent / "deck-details.lock"
 DECK_UNDO = STATE.parent / "deck-undo.json"           # the set before each of the last changes
@@ -5609,8 +5625,15 @@ def deck_mix_cue(a, b, live, idle, url_b, say, route=None, wanted=lambda: True, 
         wrong = why.get("wrong") or []
         if why.get("preview") or (len(wrong) >= 2 and max(wrong) <= 150 and (b.get("length") or 0) > 180):
             # Only ever its two-minute preview: Beatport doesn't stream it here.
-            deck_details_note(b, preview=True)
-            say("only a preview plays here: it'll be passed over", b.get("title"))
+            # (Unless its page says it does: then it was the sample starting, which
+            # a page does now and then, and the song isn't marked for it.)
+            t = beatport_next_data(url_b.split("#")[0]).get("track") or {}
+            if t.get("is_available_for_streaming") is True \
+                    or "available_for_streaming" in ((t.get("availability") or {}).get("tags") or []):
+                say("its sample kept starting, though Beatport streams it here", b.get("title"))
+            else:
+                deck_details_note(b, preview=True)
+                say("only a preview plays here: it'll be passed over", b.get("title"))
         return None
     mix_op(idle, {"type": "cue", "time": 0, "rate": 1}, timeout=10)
     mix_op(idle, {"type": "play"})
@@ -5801,6 +5824,22 @@ def deck_mix_due(deck, status):
     out = mix_points(deck_details_read().get(deck_song_key(now), {}), now.get("uid", ""))["out"] or 0
     lead = min(MIX_LEAD_MOST, max(MIX_LEAD, length - out + 120)) if out else MIX_LEAD
     return bool(status.get("playing") and length > 150 and 20 < left <= lead)
+
+
+def deck_mix_claim(mixing):
+    """Take the mix of the playing song, if nobody has: two looks at the Deck
+    at once (Play just pressed, and the watcher's own) each found it due, and
+    two mixes fought over the second deck. True when it's this one's."""
+    took = []
+    def claim(d):
+        held = d.get("mixNow") or {}
+        if (d.get("now") or {}).get("uid") != mixing["from"] \
+                or (held.get("from") == mixing["from"] and held.get("stage") != "stopped"):
+            return
+        d["mixNow"] = mixing
+        took.append(True)
+    deck_update(claim)
+    return bool(took)
 
 
 def deck_mix_ready(deck):
@@ -6046,6 +6085,24 @@ def deck_pass_over(song):
 def deck_mix_run():
     """deck mixes go: mix the playing song into the next, then move the set
     along. Run by the watcher, in the background."""
+    # One at a time: the one before (stopped by Pause, say) may still be letting go of the decks.
+    DECK_MIX_LOCK.parent.mkdir(parents=True, exist_ok=True)
+    lock = open(DECK_MIX_LOCK, "a")
+    for _ in range(40):
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except OSError:
+            time.sleep(0.5)
+    else:
+        return
+    try:
+        deck_mix_run_locked()
+    finally:
+        lock.close()
+
+
+def deck_mix_run_locked():
     deck = deck_read()
     now = deck.get("mixNow") or {}
     a = deck.get("now")
@@ -6420,9 +6477,9 @@ def deck_tick(last):
         return status       # a mix is under way: deck mixes go moves the set along
     if deck_mix_due(deck, status):
         mixing = {"from": deck["now"]["uid"], "to": deck["set"][0]["uid"], "at": time.time(), "stage": "cueing"}
-        deck_update(lambda d: d.update(mixNow=mixing) if (d.get("now") or {}).get("uid") == mixing["from"] else None)
-        subprocess.Popen([str(REPO / "bin/afterlight"), "deck", "mixes", "go"], stdin=subprocess.DEVNULL,
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        if deck_mix_claim(mixing):
+            subprocess.Popen([str(REPO / "bin/afterlight"), "deck", "mixes", "go"], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         return status
     stall = deck_stalled(deck, status, last)
     if stall is not None:
@@ -6463,7 +6520,19 @@ def deck_tick(last):
         stopped = not status["playing"] and status.get("time", 0) == 0 and last.get("time", 0) > 5
     else:
         changed = status.get("title") and song_key(status["title"]) != song_key(song["title"])
-        stopped = False
+        # Not "something else" when it's the next song, sitting paused on the
+        # second deck after a mix into it fell through (Chrome names whichever
+        # tab it likes): that stopped the set, the Deck counting itself paused.
+        held = deck.get("mixNow") or {}
+        if changed and song["service"] == "beatport" and not status.get("playing") and deck["set"] \
+                and held.get("from") == song["uid"] and held.get("to") == deck["set"][0]["uid"] \
+                and song_key(status["title"]) == song_key(deck["set"][0]["title"]):
+            changed = False
+        # A Beatport track's page plays that track and stops: at its very end and
+        # not playing, it has finished. (The fade into the next song usually gets
+        # there first; when it can't, the set stopped here for good.)
+        stopped = song["service"] == "beatport" and not status.get("playing") and status.get("length", 0) > 40 \
+            and status.get("time", 0) >= status["length"] - 1.5
     if not (changed or stopped):
         return status
     # The player ran on by itself into the song it was handed ahead of time
@@ -10430,6 +10499,24 @@ def deck_room_has(deck, room):
     return uri.startswith("x-rincon-queue:") and 0 <= at < len(pushed) and pushed[at] == (deck.get("now") or {}).get("uid")
 
 
+def deck_resume_in_place(deck, song):
+    """Carry on a Beatport song on the deck it's paused on: the one a mix left
+    it on, or the first, when that still holds this song (by its length)
+    paused part way. Where the song had got to isn't known any other way
+    once a mix was under way: both decks were playing, and the place noted
+    may be the other one's, a few seconds into the next song."""
+    live = deck.get("mixDeck") or "a"
+    look = mix_op(live, {"type": "look"}, timeout=4)
+    if not look.get("duration"):
+        return False
+    if not deck.get("mixDeck"):
+        length = (deck_details_read().get(deck_song_key(song)) or {}).get("length") or song.get("length") or 0
+        if not look.get("paused") or not length or abs(look["duration"] - length) > MIX_LENGTH_SLACK \
+                or (look.get("time") or 0) < 1:
+            return False
+    return bool(mix_op(live, {"type": "play"}).get("ok"))
+
+
 def deck_resume(deck):
     """Carry on with the Deck's song where it was paused. On the laptop the
     app may have moved on to something else meanwhile (the Deck played in a
@@ -10450,9 +10537,8 @@ def deck_resume(deck):
         am_bridge({"action": "play"}, timeout=4)
     elif song.get("service") == "ytmusic" and song_key((laptop_track() or {}).get("title", "")) == song_key(song["title"]):
         media_command("play")
-    elif song.get("service") == "beatport" and deck.get("mixDeck") \
-            and mix_op(deck["mixDeck"], {"type": "look"}, timeout=4).get("duration"):
-        mix_op(deck["mixDeck"], {"type": "play"})       # the song is on the deck a mix left it on
+    elif song.get("service") == "beatport" and deck_resume_in_place(deck, song):
+        pass                                             # the song is still on its deck, where it stopped
     else:
         mark = read_json(DECK_NOW, {})
         deck_play_laptop(song, start_at=mark.get("time", 0) if mark.get("uid") == song["uid"] else 0)

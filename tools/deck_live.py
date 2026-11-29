@@ -118,10 +118,16 @@ def load(songs):
 
 
 def wait_playing(secs=90):
+    """The Deck's song is playing, the whole of it: not the page of the song
+    before still showing, nor Beatport's two-minute sample (which the Deck
+    puts right itself, given a moment)."""
     for _ in range(secs):
         time.sleep(1)
         k = look()
-        if k.get("duration") and not k.get("paused") and (mix().get("stage") or "") not in ("cueing", "mixing", "out"):
+        now = deck().get("now") or {}
+        full = (al.deck_details_read().get(al.deck_song_key(now)) or {}).get("length") or 0
+        if k.get("duration") and not k.get("paused") and (mix().get("stage") or "") not in ("cueing", "mixing", "out") \
+                and (not full or abs(k["duration"] - full) <= 4):
             return k
     return {}
 
@@ -131,6 +137,7 @@ def jump(share):
     if k.get("duration"):
         al.mix_op(live(), {"type": "cue", "time": round(k["duration"] * share), "rate": 1})
         al.mix_op(live(), {"type": "play"})
+        say(f"   jumped to {round(k['duration'] * share)}s of {round(k['duration'])}s")
     return k
 
 
@@ -218,7 +225,7 @@ def mixnow():
 
 
 def pause_mid_mix():
-    """Pause in a mix silences both decks; Play resumes one; the song still mixes out."""
+    """Pause in a mix silences both decks; Play resumes one, where it was; the next song still follows."""
     load(SONGS[2:5])
     m, uid, seen = into_a_mix()
     if not m:
@@ -231,8 +238,23 @@ def pause_mid_mix():
     if not wait_playing(40):
         return False, f"didn't resume (before {before}, paused {paused})"
     after = sounding()
+    held = len(before) == 2 and not paused and len(after) == 1
+    k = look()
+    left = (k.get("duration") or 0) - (k.get("time") or 0)
+    if left < 90:
+        # Paused in a mix at the song's end, there's no room left to cue another
+        # (that takes most of a minute): the song plays out and the next one
+        # starts the plain way. It must start, and alone.
+        coming = (deck().get("set") or [{}])[0].get("uid")
+        end = time.time() + left + 90
+        while time.time() < end and (deck().get("now") or {}).get("uid") != coming:
+            time.sleep(1)
+        on = (deck().get("now") or {}).get("uid") == coming and bool(wait_playing(60))
+        return held and on and len(sounding()) == 1, \
+            f"before {before} paused {paused} resumed {after} with {left:.0f}s left; then the next song " \
+            f"{'started' if on else 'never started'}, sounding {sounding()}"
     seen2, m2 = wait_mix(uid, secs=320)
-    return len(before) == 2 and not paused and len(after) == 1 and seen2[-1] == "done", \
+    return held and seen2[-1] == "done", \
         f"before {before} paused {paused} resumed {after}; then {seen2[-1]} {m2.get('style')}/{m2.get('bars')}"
 
 
