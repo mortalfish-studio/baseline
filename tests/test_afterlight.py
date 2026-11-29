@@ -3243,6 +3243,19 @@ class KeptGridTest(TempCase):
         self.assertEqual(kept["loud"], -12)
         self.assertTrue(al.mix_grid_clear(kept))
 
+    def test_a_replacing_build_takes_the_paused_song_with_it(self):
+        self.patch("DECK", self.tmp / "deck.json")
+        self.patch("DECK_LOCK", self.tmp / "deck.lock")
+        self.patch("DECK_SETS", self.tmp / "deck-sets.json")
+        self.patch("toast", lambda *a, **k: None)
+        self.patch("deck_after_edit", lambda: None)
+        old = {**self.song, "uid": "old"}
+        al.deck_update(lambda d: d.update(now=old, playing=False, paused=True))
+        al.deck_build_land([{**self.song, "uid": "new", "id": "2", "title": "New"}], True)
+        d = al.deck_read()
+        self.assertIsNone(d["now"])
+        self.assertEqual([x["uid"] for x in d["set"]], ["new"])
+
     def test_a_faint_grid_is_not_kept(self):
         al.mix_grid_keep(self.song, {"ok": True, "offset": 0.1, "period": 0.46, "sure": 0.1})
         self.assertIsNone(al.mix_grid_kept(self.song))

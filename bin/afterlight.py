@@ -5135,6 +5135,7 @@ MIX_RATE_MAX = 0.06            # tempo matched (keylocked) up to 6%; past that, 
 MIX_KILL = -26                 # dB: a band "off"
 MIX_TAIL = 2.0                 # seconds of the outgoing song kept clear after a mix
 MIX_LISTEN = 16                # seconds each deck is heard for, to find its beats
+MIX_LISTEN_KNOWN = 4           # ...or only this long (for its loudness), when where they fall is already known
 MIX_LENGTH_SLACK = 4           # seconds a song's length may differ from the catalogue's
 MIX_SURE = 0.35                # how clearly the kicks must fold onto the beat to blend on it
 MIX_FAIR_TEMPO = 0.012         # ...or half as clearly, with the tempo heard within 1.2% of the catalogue's
@@ -5527,7 +5528,8 @@ def mix_press_play(deck, length=0, wait=30, why=None):
     return None
 
 
-def deck_mix(a, b, live="a", url_b=None, log=None, route=None, wanted=None, style=None, bars=0, chosen=False, soon=False):
+def deck_mix(a, b, live="a", url_b=None, log=None, route=None, wanted=None, style=None, bars=0, chosen=False, soon=False,
+             quick=False):
     """Mix song a (playing on deck live) into song b, now. Blocks until it's
     done; returns the plan with how it went, or None if it couldn't (and
     nothing was changed that the song playing would notice)."""
@@ -5536,7 +5538,7 @@ def deck_mix(a, b, live="a", url_b=None, log=None, route=None, wanted=None, styl
     plan = None
     try:
         plan = deck_mix_cue(a, b, live, idle, url_b or beatport_track_url(b), log or (lambda *x: None), route,
-                            wanted or (lambda: True), style, bars, chosen, soon)
+                            wanted or (lambda: True), style, bars, chosen, soon, quick)
     except (KeyError, TypeError, ValueError):
         plan = None
     if not plan:
@@ -5583,14 +5585,23 @@ def mix_grid_kept(song, heard=None):
 
 
 def deck_mix_cue(a, b, live, idle, url_b, say, route=None, wanted=lambda: True, style=None, bars=0, chosen=False,
-                 soon=False):
+                 soon=False, quick=False):
     """deck_mix's work: hear both songs' beats, cue b silently on the idle
     deck, plan it and set it going. None if any step falls short, or once
     wanted() says the mix isn't wanted any more (paused, skipped)."""
     if not mix_op(live, {"type": "arm"}).get("ok"):
         say("no player on deck", live)
         return None
-    grid_a = mix_op(live, {"type": "grid", "bpm": a["bpm"], "seconds": MIX_LISTEN}, timeout=MIX_LISTEN + 10)
+    # Mix now is waited for, and a mix taken up again after Pause has little of
+    # the song left: a song whose beats are already known is then heard only
+    # long enough for how loud it is.
+    def listen(song):
+        kept = mix_grid_kept(song) if soon or quick else None
+        return MIX_LISTEN_KNOWN if kept and kept["listed"] and mix_grid_clear(kept) else MIX_LISTEN
+    secs = listen(a)
+    grid_a = mix_op(live, {"type": "grid", "bpm": a["bpm"], "seconds": secs}, timeout=secs + 10)
+    if secs < MIX_LISTEN:
+        grid_a["sure"] = 0          # too short a hearing to place beats by: the kept grid stands
     say("grid a", grid_a)
     # Its beats heard more clearly before (as it was mixed in, say) still stand,
     # and place them better than a listen part way through: taken when this
@@ -5639,8 +5650,12 @@ def deck_mix_cue(a, b, live, idle, url_b, say, route=None, wanted=lambda: True, 
     mix_op(idle, {"type": "play"})
     if route:
         route()             # streaming to a room: the other deck's sound goes there too
-    grid_b = mix_op(idle, {"type": "grid", "bpm": b["bpm"], "seconds": MIX_LISTEN}, timeout=MIX_LISTEN + 10)
+    secs = listen(b)
+    grid_b = mix_op(idle, {"type": "grid", "bpm": b["bpm"], "seconds": secs}, timeout=secs + 10)
     say("grid b", grid_b)
+    if secs < MIX_LISTEN:
+        grid_b = mix_grid_kept(b, grid_b)
+        say("grid b as kept", grid_b)
     if not mix_grid_clear(grid_b) and wanted():
         again = mix_op(idle, {"type": "grid", "bpm": b["bpm"], "seconds": MIX_LISTEN}, timeout=MIX_LISTEN + 10)
         say("grid b again", again)
@@ -5836,7 +5851,8 @@ def deck_mix_claim(mixing):
         if (d.get("now") or {}).get("uid") != mixing["from"] \
                 or (held.get("from") == mixing["from"] and held.get("stage") != "stopped"):
             return
-        d["mixNow"] = mixing
+        # Taken up again after Pause stopped it: quickly, there may be little of the song left.
+        d["mixNow"] = {**mixing, "quick": True} if held.get("from") == mixing["from"] else mixing
         took.append(True)
     deck_update(claim)
     return bool(took)
@@ -6107,8 +6123,8 @@ def deck_mix_run_locked():
     now = deck.get("mixNow") or {}
     a = deck.get("now")
     b = deck["set"][0] if deck["set"] else None
-    if not a or not b or now.get("from") != a["uid"] or now.get("to") != b["uid"]:
-        return
+    if not a or not b or now.get("from") != a["uid"] or now.get("to") != b["uid"] or now.get("stage") != "cueing":
+        return      # (a second runner, started while the first still had the decks, finds its mix already had its go)
     details = deck_details_read()
     a, b = deck_mix_song(a, details), deck_mix_song(b, details)
     live = deck.get("mixDeck") or "a"
@@ -6121,7 +6137,7 @@ def deck_mix_run_locked():
             and (d.get("mixNow") or {}).get("stage") == "cueing" and (d.get("mixNow") or {}).get("from") == a["uid"]
     style, bars, chosen = deck_mix_choice(deck, b["uid"])
     plan = deck_mix(a, b, live=live, route=route, wanted=wanted, log=mix_log, style=style, bars=bars, chosen=chosen,
-                    soon=bool(now.get("soon")))
+                    soon=bool(now.get("soon")), quick=bool(now.get("quick")))
     mix_log("mix", a.get("title"), "→", b.get("title"), plan and {k: v for k, v in plan.items() if k != "lanes"})
     if not plan:
         if deck_details_read().get(deck_song_key(b), {}).get("preview"):
@@ -10152,6 +10168,10 @@ def deck_build_land(found, replace, after=False):
         d["setGen"] = d.get("setGen", 0) + 1         # a new set: Auto-DJ's searches from before don't land
         if replace:
             d["pinned"] = []
+            if not d.get("playing") and d.get("now"):
+                # Nothing's playing: the song left paused from before goes too, or
+                # Play would start the new set with it (whatever it was).
+                d.update(now=None, paused=False, mixNow=None)
     deck_edit(place)
     deck_after_edit()
     draft = deck_save_draft(found)

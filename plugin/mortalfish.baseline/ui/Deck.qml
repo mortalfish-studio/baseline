@@ -2809,34 +2809,6 @@ Item {
                 Layout.fillWidth: true
                 spacing: 22
                 ColumnLayout {
-                  visible: !!root.guests && (root.guests.qr || "") !== ""
-                  Layout.alignment: Qt.AlignTop
-                  Layout.maximumWidth: 150
-                  spacing: 8
-                  Rectangle {
-                    visible: !!root.guests && (root.guests.qr || "") !== ""
-                    Layout.alignment: Qt.AlignHCenter
-                    width: 150; height: 150
-                    radius: Style.cornerRadius > 0 ? 6 : 0
-                    color: "white"
-                    Image {
-                      anchors.fill: parent; anchors.margins: 8
-                      source: root.guests && root.guests.qr ? "file://" + root.guests.qr + "?" + root.guests.since : ""
-                      smooth: false
-                      fillMode: Image.PreserveAspectFit
-                      cache: false
-                    }
-                  }
-                  Label {
-                    visible: !!root.guests
-                    Layout.fillWidth: true
-                    horizontalAlignment: Text.AlignHCenter
-                    elide: Text.ElideMiddle
-                    text: root.guests ? root.guests.url.replace(/\/[^\/]*$/, "/…") : ""
-                    font.pixelSize: Style.font.caption; opacity: 0.5
-                  }
-                }
-                ColumnLayout {
                   Layout.fillWidth: true
                   Layout.alignment: Qt.AlignTop
                   spacing: 10
@@ -2855,7 +2827,16 @@ Item {
                     }
                     // The results go away by themselves after a while.
                     Timer { running: root.readyAsked && root.readyFresh; interval: 20000; onTriggered: root.readyAsked = false }
-                    Item { Layout.fillWidth: true }
+                    // Where the phones go (the QR code is in the crate, or the header with the crate folded away).
+                    Label {
+                      visible: !!root.guests
+                      Layout.fillWidth: true
+                      horizontalAlignment: Text.AlignHCenter
+                      elide: Text.ElideMiddle
+                      text: root.guests ? root.guests.url.replace(/\/[^\/]*$/, "/…") : ""
+                      font.pixelSize: Style.font.caption; opacity: 0.45
+                    }
+                    Item { visible: !root.guests; Layout.fillWidth: true }
                     HeadLink { glyph: "󰄨"; text: strings.t("deck.recapShow"); onTapped: root.run(["deck", "recap"]) }
                   }
                   Column {
