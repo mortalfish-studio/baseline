@@ -213,30 +213,49 @@
     for (let p = hint * 0.94; p <= hint * 1.06; p += hint * 0.002) { const v = echo(p); if (v > score) { score = v; best = p; } }
     const centre = best;
     for (let p = centre - hint * 0.002; p <= centre + hint * 0.002; p += hint * 0.0001) { const v = echo(p); if (v > score) { score = v; best = p; } }
-    // Fold the rises onto that beat: 64 bins, lightly smoothed, the peak.
-    const BINS = 64, bins = new Float64Array(BINS);
-    let x = 0, y = 0, weight = 0;
-    for (let i = 0; i < n; i += 1) {
-      if (!rise[i]) continue;
-      const ph = ((i * dt) / best) % 1;
-      bins[Math.floor(ph * BINS) % BINS] += rise[i];
-      x += rise[i] * Math.cos(2 * Math.PI * ph); y += rise[i] * Math.sin(2 * Math.PI * ph); weight += rise[i];
-    }
-    let peak = 0, peakValue = -1;
-    const near = (k) => bins[(k + BINS) % BINS];
-    for (let k = 0; k < BINS; k += 1) { const v = near(k - 1) + 2 * near(k) + near(k + 1); if (v > peakValue) { peakValue = v; peak = k; } }
-    const l = near(peak - 1), c = near(peak), r = near(peak + 1);
-    const shift = (l - 2 * c + r) ? 0.5 * (l - r) / (l - 2 * c + r) : 0;
-    const phase = (peak + 0.5 + Math.max(-0.5, Math.min(0.5, shift))) / BINS;
-    // The fold is in ctx time from t0; media time = ctx time × rate + map.
+    // Fold the rises onto a beat: 64 bins, lightly smoothed, the peak. The fold
+    // is in ctx time from t0; media time = ctx time × rate + map.
     const map = median(maps);
-    const beat = best * rate;                                  // media seconds per beat
-    let offset = ((t0 + phase * best) * rate + map) % beat;
-    if (offset < 0) offset += beat;
-    return {
-      ok: true, offset: Math.round(offset * 10000) / 10000, period: Math.round(beat * 100000) / 100000,
-      bpm: Math.round(6000 / beat) / 100, sure: Math.round(Math.hypot(x, y) / weight * 100) / 100, loud,
+    const fold = (period, from = 0, to = n) => {
+      const BINS = 64, bins = new Float64Array(BINS);
+      let x = 0, y = 0, weight = 0;
+      for (let i = from; i < to; i += 1) {
+        if (!rise[i]) continue;
+        const ph = ((i * dt) / period) % 1;
+        bins[Math.floor(ph * BINS) % BINS] += rise[i];
+        x += rise[i] * Math.cos(2 * Math.PI * ph); y += rise[i] * Math.sin(2 * Math.PI * ph); weight += rise[i];
+      }
+      let peak = 0, peakValue = -1;
+      const near = (k) => bins[(k + BINS) % BINS];
+      for (let k = 0; k < BINS; k += 1) { const v = near(k - 1) + 2 * near(k) + near(k + 1); if (v > peakValue) { peakValue = v; peak = k; } }
+      const l = near(peak - 1), c = near(peak), r = near(peak + 1);
+      const shift = (l - 2 * c + r) ? 0.5 * (l - r) / (l - 2 * c + r) : 0;
+      const phase = (peak + 0.5 + Math.max(-0.5, Math.min(0.5, shift))) / BINS;
+      const beat = period * rate;                              // media seconds per beat
+      let offset = ((t0 + phase * period) * rate + map) % beat;
+      if (offset < 0) offset += beat;
+      return { offset: Math.round(offset * 10000) / 10000, period: Math.round(beat * 100000) / 100000,
+               sure: weight ? Math.round(Math.hypot(x, y) / weight * 100) / 100 : 0 };
     };
+    const found = fold(best);
+    // And onto each tempo asked about (`tempos`, in the song's own time: whole
+    // numbers around the catalogue's, as songs keep to one exactly): where the
+    // beats fall on it, how clearly, and `split`: how far apart (seconds) the
+    // first half of the hearing and the second put them. On the song's real
+    // tempo that's next to nothing; one beat a minute out, it's a twentieth of
+    // a second or more. The search's own find is told the same way.
+    const told = (bpm, period) => {
+      const whole = fold(period), half = Math.floor(n / 2);
+      const one = fold(period, 0, half), two = fold(period, half, n);
+      let apart = Math.abs(one.offset - two.offset) % whole.period;
+      apart = Math.min(apart, whole.period - apart);
+      return { bpm, offset: whole.offset, sure: whole.sure, split: Math.round(apart * 10000) / 10000,
+               weak: Math.min(one.sure, two.sure) };
+    };
+    const folds = (Array.isArray(op.tempos) ? op.tempos : []).slice(0, 8).map(Number)
+      .filter((bpm) => bpm > 40 && bpm < 240).map((bpm) => told(bpm, 60 / bpm / rate));
+    const bpm = Math.round(6000 / found.period) / 100;
+    return { ok: true, ...found, bpm, loud, split: told(bpm, best).split, folds };
   }
 
   // ---- A schedule: each lane a list of [ms on the shared clock, value].

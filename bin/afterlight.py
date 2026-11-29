@@ -5156,6 +5156,9 @@ MIX_LISTEN_KNOWN = 8           # ...or half as long, when their tempo is already
 MIX_LENGTH_SLACK = 4           # seconds a song's length may differ from the catalogue's
 MIX_SURE = 0.35                # how clearly the kicks must fold onto the beat to blend on it
 MIX_FAIR_TEMPO = 0.012         # ...or half as clearly, with the tempo heard within 1.2% of the catalogue's
+MIX_SURE_PLACE = 0.5           # ...and this clearly for where they fall to be taken as known (fainter, it was
+                               # heard up to half a beat out)
+MIX_SURE_TEMPO = 0.7           # ...and this clearly for a tempo that isn't the catalogue's to be believed
 
 
 MIX_STYLES = ("swap", "beat", "smooth", "filter", "cut")
@@ -5578,33 +5581,108 @@ def mix_grid_clear(grid):
     return bool(grid.get("ok")) and grid.get("sure", 0) >= MIX_SURE
 
 
-MIX_KEPT_TEMPO = 0.003         # a kept grid's tempo this close to the catalogue's takes the catalogue's
+def mix_grid_placed(grid):
+    """Where the beats fall is known: heard clearly enough (now, or when the
+    song came in) that nothing rougher should move them far."""
+    return bool(grid.get("ok")) and grid.get("sure", 0) >= MIX_SURE_PLACE
+
+
+MIX_LISTED_TEMPO = 0.004       # a heard tempo this close to the catalogue's is the catalogue's, mis-heard
+MIX_SPLIT = 0.03               # seconds: a hearing's two halves put the beats this close on the song's real tempo
+MIX_SPLIT_TIGHT = 0.012        # ...this close for a tempo that isn't the catalogue's to be the song's
+MIX_SPLIT_LOOSE = 0.04         # ...and only when the catalogue's puts them at least this far apart
+
+
+def mix_tempos(song):
+    """The tempos a song might really have: the catalogue's and the whole
+    numbers around it. (Songs keep to a whole one exactly, from start to end;
+    the catalogue's is that one nearly every time, and a beat a minute out
+    now and then.)"""
+    listed = song.get("bpm") or 0
+    if listed <= 0:
+        return []
+    whole = round(listed)
+    return sorted({round(listed, 2), *(float(whole + k) for k in (-2, -1, 0, 1, 2))})
+
+
+def mix_grid_listed(grid, song, at=None):
+    """A hearing, placed on the song's real tempo. The add-on folds what it
+    heard onto each tempo the song might have (mix_tempos) and says how far
+    apart the hearing's two halves put the beats on it (`split`): next to
+    nothing on the real one, a twentieth of a second a beat a minute out.
+    The catalogue's stands unless another whole number holds tightly where it
+    plainly doesn't (a "123" that plays at 124); failing both, the search's
+    own find if that holds (a song that isn't on a whole number). Heard this way a song's beats fall in the same place from
+    its first minute to its last, to a hundredth of a second or two, where
+    the search alone was up to 6% out on a busy intro and its placing half a
+    beat away. `true` marks a tempo that held together.
+
+    (From an add-on that doesn't fold yet: a hearing within a hair of the
+    catalogue's tempo, or not a very clear one, takes the catalogue's, the
+    beats kept where they were heard around `at` seconds into the song.)"""
+    listed, period = song.get("bpm") or 0, grid.get("period") or 0
+    if not grid.get("ok") or grid.get("kept") or listed <= 0 or period <= 0:
+        return grid
+    folds = [f for f in grid.get("folds") or [] if isinstance(f, dict) and f.get("bpm")]
+    if folds:
+        held = [f for f in folds if f.get("split", 1) <= MIX_SPLIT and f.get("weak", 0) >= MIX_SURE / 2]
+        mine = next((f for f in folds if abs(f["bpm"] - listed) < 0.005), None)
+        # Another tempo only when it holds tightly and the catalogue's plainly doesn't.
+        other = min((f for f in held if f is not mine and f["split"] <= MIX_SPLIT_TIGHT), key=lambda f: f["split"], default=None)
+        loose = mine is None or mine.get("split", 1) >= MIX_SPLIT_LOOSE
+        if mine in held or not loose:
+            pick = mine
+        elif other:
+            pick = other
+        elif grid.get("split", 1) <= MIX_SPLIT_TIGHT and grid.get("sure", 0) >= MIX_SURE:
+            return {k: v for k, v in {**grid, "true": True}.items() if k != "folds"}    # not on a whole number, but it holds
+        else:
+            pick = mine or min(folds, key=lambda f: abs(f["bpm"] - listed))
+        return {k: v for k, v in {**grid, "offset": pick.get("offset") or 0, "period": round(60 / pick["bpm"], 5),
+                                  "bpm": pick["bpm"], "sure": pick.get("sure", 0), "split": pick.get("split"),
+                                  "true": pick in held, "heard": grid.get("bpm")}.items() if k != "folds"}
+    if abs(period - 60 / listed) < 1e-6:
+        return grid
+    if abs(60 / period - listed) / listed > MIX_LISTED_TEMPO and grid.get("sure", 0) >= MIX_SURE_TEMPO:
+        return grid
+    if at is None:
+        return grid
+    true = 60 / listed
+    beat_at = (grid.get("offset") or 0) + round((at - (grid.get("offset") or 0)) / period) * period
+    return {**grid, "offset": round(beat_at % true, 4), "period": round(true, 5), "bpm": round(listed, 2), "heard": grid.get("bpm")}
 
 
 def mix_grid_keep(song, grid):
     """Remember where a song's beats fall once they've been heard clearly
-    (with its details), for a time it's playing a part without them."""
+    (with its details), for a time it's playing a part without them: first
+    beat, beat length, how clearly, and whether the tempo held together
+    (`true`: then it's the song's, whatever the catalogue says). A clearer
+    hearing replaces it; one on a tempo that held replaces one that didn't."""
     if not mix_grid_clear(grid) or grid.get("kept") or grid.get("period", 0) <= 0:
         return
     kept = (deck_details_read().get(deck_song_key(song)) or {}).get("grid")
-    if not isinstance(kept, list) or len(kept) < 3 or grid.get("sure", 0) > kept[2]:
-        deck_details_note(song, grid=[round(grid.get("offset") or 0, 4), round(grid["period"], 5), grid.get("sure", 0)])
+    old = isinstance(kept, list) and len(kept) >= 3
+    held, was = bool(grid.get("true")), bool(old and len(kept) > 3 and kept[3])
+    if not old or (held and not was) or (held == was and grid.get("sure", 0) > kept[2]):
+        deck_details_note(song, grid=[round(grid.get("offset") or 0, 4), round(grid["period"], 5), grid.get("sure", 0),
+                                      1 if held else 0])
 
 
 def mix_grid_kept(song, heard=None):
     """The grid remembered for a song, as a reading (marked `kept`), or None.
-    Its tempo is the catalogue's when the two near enough agree: a tempo
-    heard over sixteen seconds is a little out, and that adds up over a
-    whole song. Its loudness is what was just heard."""
+    Its tempo is its own when that held together (`true`); else the
+    catalogue's when the two near enough agree or it wasn't heard very
+    clearly. Its loudness is what was just heard."""
     kept = (deck_details_read().get(deck_song_key(song)) or {}).get("grid")
     if not isinstance(kept, list) or len(kept) < 3 or not kept[1] or kept[1] <= 0:
         return None
     period, listed = kept[1], song.get("bpm") or 0
-    if listed > 0 and abs(60 / period - listed) / listed <= MIX_KEPT_TEMPO:
+    held = len(kept) > 3 and bool(kept[3])
+    if not held and listed > 0 and (abs(60 / period - listed) / listed <= MIX_LISTED_TEMPO or kept[2] < MIX_SURE_TEMPO):
         period = 60 / listed
     return {"ok": True, "offset": kept[0] % period, "period": round(period, 5), "bpm": round(60 / period, 2),
-            "sure": kept[2], "loud": (heard or {}).get("loud"), "kept": True,
-            "listed": listed > 0 and abs(period - 60 / listed) < 1e-9}
+            "sure": kept[2], "loud": (heard or {}).get("loud"), "kept": True, "true": held,
+            "listed": held or (listed > 0 and abs(period - 60 / listed) < 1e-9)}
 
 
 def deck_mix_cue(a, b, live, idle, url_b, say, route=None, wanted=lambda: True, style=None, bars=0, chosen=False,
@@ -5621,23 +5699,32 @@ def deck_mix_cue(a, b, live, idle, url_b, say, route=None, wanted=lambda: True, 
     def listen(song):
         kept = mix_grid_kept(song) if soon or quick else None
         return MIX_LISTEN_KNOWN if kept and kept["listed"] and mix_grid_clear(kept) else MIX_LISTEN
+    def hear(deck, song, secs):
+        grid = mix_op(deck, {"type": "grid", "bpm": song["bpm"], "seconds": secs, "tempos": mix_tempos(song)},
+                      timeout=secs + 10)
+        at = mix_op(deck, {"type": "look"}).get("time")
+        return mix_grid_listed(grid, song, at - secs / 2 if at is not None else None)
     secs = listen(a)
-    grid_a = mix_op(live, {"type": "grid", "bpm": a["bpm"], "seconds": secs}, timeout=secs + 10)
+    grid_a = hear(live, a, secs)
     say("grid a", grid_a)
     # Heard clearly here, the beats are placed by this hearing: it's where the
-    # mix will be. (The grid kept from the song's start was tried first, and
-    # over a whole set put the beats up to a fifth of a second out: a tempo
-    # a hair off the catalogue's adds up over five minutes.) The kept grid is
-    # for a hearing too faint to place them, and lends its tempo to a short one.
+    # mix will be, and a kick can sit a few hundredths of a second differently
+    # in the outro than it did in the intro. So are they heard fainter but on a
+    # tempo that held together, unless the grid kept from when the song came in
+    # did too: that one places them when this hearing can't (a breakdown), and
+    # on the song's tempo it holds to the end. It lends its tempo to a short
+    # hearing too.
     kept = mix_grid_kept(a, grid_a)
-    if kept and not mix_grid_clear(grid_a):
+    here = mix_grid_placed(grid_a) or (grid_a.get("true") and grid_a.get("sure", 0) >= MIX_SURE / 2
+                                       and not (kept and kept["true"]))
+    if kept and not here and (kept["true"] or kept["sure"] >= grid_a.get("sure", 0)):
         say("grid a as kept", kept)
         grid_a = kept
     elif kept and secs < MIX_LISTEN:
         grid_a = {**grid_a, "period": kept["period"], "bpm": kept["bpm"]}
     if not mix_grid_clear(grid_a) and wanted():
         # A breakdown, most likely: listen again a little further on.
-        again = mix_op(live, {"type": "grid", "bpm": a["bpm"], "seconds": MIX_LISTEN}, timeout=MIX_LISTEN + 10)
+        again = hear(live, a, MIX_LISTEN)
         say("grid a again", again)
         grid_a = again if again.get("sure", 0) > grid_a.get("sure", 0) else grid_a
     mix_grid_keep(a, grid_a)
@@ -5676,15 +5763,23 @@ def deck_mix_cue(a, b, live, idle, url_b, say, route=None, wanted=lambda: True, 
     if route:
         route()             # streaming to a room: the other deck's sound goes there too
     secs = listen(b)
-    grid_b = mix_op(idle, {"type": "grid", "bpm": b["bpm"], "seconds": secs}, timeout=secs + 10)
+    grid_b = hear(idle, b, secs)
     say("grid b", grid_b)
     if secs < MIX_LISTEN:
         # Heard from its start, where the kept grid was heard too: that one stands.
         grid_b = mix_grid_kept(b, grid_b)
         say("grid b as kept", grid_b)
-    if not mix_grid_clear(grid_b) and wanted():
-        again = mix_op(idle, {"type": "grid", "bpm": b["bpm"], "seconds": MIX_LISTEN}, timeout=MIX_LISTEN + 10)
-        say("grid b again", again)
+    if not (mix_grid_clear(grid_b) or grid_b.get("true")) and wanted():
+        # An intro with no beat to speak of: heard again where its beat is in
+        # full (its lift, or a third of the way in). On the song's tempo, beats
+        # placed there are placed for the intro too.
+        known = deck_details_read().get(deck_song_key(b), {})
+        solid = known.get("lift") or (b.get("length") or 0) * 0.3
+        if solid > MIX_LISTEN:
+            mix_op(idle, {"type": "seek", "time": round(solid + 2, 2)})
+            time.sleep(1.5)
+        again = hear(idle, b, MIX_LISTEN)
+        say("grid b again", again, "from", round(solid, 1) if solid > MIX_LISTEN else "where it was")
         grid_b = again if again.get("sure", 0) > grid_b.get("sure", 0) else grid_b
     mix_grid_keep(b, grid_b)
     if not wanted():
@@ -5692,8 +5787,9 @@ def deck_mix_cue(a, b, live, idle, url_b, say, route=None, wanted=lambda: True, 
         return None
     look_a = mix_op(live, {"type": "look"})
     length_a = look_a.get("duration") or a.get("length") or 0
-    # Mix now: the first phrase from a little after the cueing's done.
-    soonest = (look_a.get("time") or 0) + 10 if soon else None
+    # Mix now: the first phrase from a little after the cueing's done (with
+    # room for the rehearsal, if the song has it).
+    soonest = (look_a.get("time") or 0) + MIX_SOON_REHEARSED if soon else None
     clear = mix_grid_clear
     # A style picked by hand blends even on a faint beat: then where the
     # beats were heard to fall is still the best guess (the re-syncs through
@@ -5713,15 +5809,37 @@ def deck_mix_cue(a, b, live, idle, url_b, say, route=None, wanted=lambda: True, 
     # Beats that can't be lined up aren't blended: a cut on the downbeat
     # instead, unless this mix's style was picked by hand.
     blend = chosen or (fair(grid_a, a) and fair(grid_b, b))
-    plan = mix_plan(a, b, length_a, heard(grid_a, "offset", a) or 0, heard(grid_b, "offset", b) or 0,
-                    heard(grid_a, "period", a), heard(grid_b, "period", b),
-                    style=style if blend else "cut", bars=bars, soonest=soonest,
-                    notbefore=(look_a.get("time") or 0) + 10)
+    def planned(soonest, notbefore, bars):
+        return mix_plan(a, b, length_a, heard(grid_a, "offset", a) or 0, heard(grid_b, "offset", b) or 0,
+                        heard(grid_a, "period", a), heard(grid_b, "period", b),
+                        style=style if blend else "cut", bars=bars, soonest=soonest, notbefore=notbefore)
+    plan = planned(soonest, (look_a.get("time") or 0) + 10, bars)
+    if not plan and soon:
+        plan = planned((look_a.get("time") or 0) + 10, (look_a.get("time") or 0) + 10, bars)
+    if plan and plan["style"] != "cut" and plan["entry"] > MIX_LISTEN and not soon and not quick and wanted():
+        # The new song comes in well into itself (its lift lands on the takeover):
+        # its beats are heard right there, where they'll be mixed, not carried
+        # from its first seconds. (A song's intro isn't always on the tempo of
+        # the rest of it: one in the set starts at 123 and plays at 124.)
+        mix_op(idle, {"type": "cue", "time": plan["entry"], "rate": 1}, timeout=10)
+        mix_op(idle, {"type": "play"})
+        there = hear(idle, b, MIX_LISTEN)
+        say("grid b at its entry", there)
+        if there.get("true") or (clear(there) and there.get("sure", 0) >= grid_b.get("sure", 0)):
+            grid_b = there
+            mix_grid_keep(b, grid_b)
+            blend = chosen or (fair(grid_a, a) and fair(grid_b, b))
+            look_a = mix_op(live, {"type": "look"})
+            plan = planned(soonest, (look_a.get("time") or 0) + 10, bars)
     if not plan:
         say("too short to mix out of", length_a)
         return None
-    # Where a song's beats fall was a guess: the first check comes sooner, to put it right.
-    unsure = not (clear(grid_a) and clear(grid_b)) or bool(grid_a.get("kept"))
+    # Where a song's beats fall was a guess (too faint to blend on, but the style
+    # was picked by hand): the first check comes sooner, and may move the new song
+    # a long way. Otherwise the checks only ever fine-tune: heard against each
+    # other, a kick band full of off-beat bass lined two songs up a quarter or half
+    # a beat away, again and again, when the plan had them within a few hundredths.
+    unsure = not (clear(grid_a) and clear(grid_b))
     def cue(plan):
         cued = mix_op(idle, {"type": "cue", "time": plan["entry"], "rate": plan["rate"]}, timeout=10)
         look = mix_op(live, {"type": "look"})
@@ -5738,11 +5856,10 @@ def deck_mix_cue(a, b, live, idle, url_b, say, route=None, wanted=lambda: True, 
         # or the song was already past it): mix at the next phrase instead of
         # not at all, shorter if that's what fits.
         say("too late for that place: the next phrase instead", round(lead, 1))
-        plan = mix_plan(a, b, length_a, heard(grid_a, "offset", a) or 0, heard(grid_b, "offset", b) or 0,
-                        heard(grid_a, "period", a), heard(grid_b, "period", b),
-                        style=style if blend else "cut", bars=0,
-                        soonest=(look_a.get("time") or 0) + (7 if quick else 10),
-                        notbefore=(look_a.get("time") or 0) + (7 if quick else 10))
+        for ahead in ((7,) if quick else (MIX_SOON_REHEARSED, 10)):
+            plan = planned((look_a.get("time") or 0) + ahead, (look_a.get("time") or 0) + ahead, 0)
+            if plan:
+                break
         if not plan:
             say("too short to mix out of", length_a)
             return None
@@ -5752,11 +5869,17 @@ def deck_mix_cue(a, b, live, idle, url_b, say, route=None, wanted=lambda: True, 
     if lead < 5 or not wanted():
         say("too late to start" if lead < 5 else "not wanted any more", round(lead, 1))
         return None
+    if plan["style"] != "cut" and mix_nearer(live, plan, lead, wanted):
+        # The playing song's beats, heard again half a minute before: the mix starts on them.
+        look_a, start_ms, lead = cue(plan)
+        if not look_a or lead < 5 or not wanted():
+            say("the playing song stopped" if not look_a else "too late to start" if lead < 5 else "not wanted any more")
+            return None
     enter_ms = start_ms + plan["enter"] * 1000
     # A rehearsal nobody hears: the new song plays silently, in the place the
     # plan gives its beats, against the old one, and is moved onto them before
     # the mix (a remembered grid, or a faint hearing, can be half a beat out).
-    moved = mix_rehearse(live, idle, plan, enter_ms, say) if plan["style"] != "cut" else 0.0
+    moved = mix_rehearse(live, idle, plan, enter_ms, say, unsure) if plan["style"] != "cut" else 0.0
     if moved is None or not wanted():
         say("the playing song stopped" if moved is None else "not wanted any more")
         return None
@@ -6016,37 +6139,81 @@ def mix_heard_gap(env_a, env_b, beat, first):
     return low[0], low[1], "thump", fine
 
 
-MIX_REHEARSE_LISTEN = 6        # seconds the two are heard together, the new one silent, before a mix
-MIX_REHEARSE_CLEAR = 9         # seconds left clear after that, to cue the new song again and set it going
+MIX_NEARER_LEAD = 34           # seconds before a mix the playing song's beats are heard again (leaving room for
+                               # the hearing and the rehearsal after it)
+MIX_NEARER_LISTEN = 8          # ...for this long
+MIX_NEARER_SURE = 0.2          # ...and believed when they fold on its tempo this clearly, and hold together
 
 
-def mix_rehearse(live, idle, plan, enter_ms, say=lambda *x: None):
+def mix_nearer(live, plan, lead, wanted=lambda: True):
+    """Where the playing song's beats fall was heard a minute or two before
+    the mix starts, or remembered from when it came in, and carried forward on
+    its tempo: a song a hair off a whole number (one in the set plays at
+    124.15) is a fifth of a second on by then. So half a minute before, they
+    are heard again on that tempo, and the plan's start moved onto them.
+    Returns the seconds it moved (0 when there wasn't time, or they weren't
+    heard clearly enough)."""
+    grid = (plan.get("grids") or {}).get("a") or []
+    if len(grid) < 2 or grid[1] <= 0 or lead < MIX_NEARER_LEAD - 1:
+        return 0.0
+    until = time.time() + lead - MIX_NEARER_LEAD
+    while time.time() < until:
+        time.sleep(min(1.0, max(0.05, until - time.time())))
+        if not wanted():
+            return 0.0
+    bpm = round(60 / grid[1], 3)
+    heard = mix_op(live, {"type": "grid", "bpm": bpm, "seconds": MIX_NEARER_LISTEN, "tempos": [bpm]},
+                   timeout=MIX_NEARER_LISTEN + 8)
+    fold = next(iter(heard.get("folds") or []), None)
+    told = {"sure": fold and fold.get("sure"), "split": fold and fold.get("split")}
+    if not fold or fold.get("sure", 0) < MIX_NEARER_SURE or fold.get("split", 1) > MIX_SPLIT:
+        mix_log("a nearer", {**told, "moved": False})
+        return 0.0
+    moved = ((fold.get("offset") or 0) - grid[0] + grid[1] / 2) % grid[1] - grid[1] / 2
+    mix_log("a nearer", {**told, "ms": round(moved * 1000), "moved": abs(moved) >= MIX_SYNC_SMALL})
+    if abs(moved) < MIX_SYNC_SMALL:
+        return 0.0
+    plan["start"] = round(plan["start"] + moved, 3)
+    grid[0] = round((grid[0] + moved) % grid[1], 4)
+    return moved
+
+
+MIX_REHEARSALS = ((6, 9), (4, 6))  # seconds the two are heard together (the new one silent) before a mix, and
+                                   # seconds left clear after, to cue the new song again: unhurried, or in a hurry
+MIX_SOON_REHEARSED = 19        # seconds ahead a mix asked for now is placed, so the short rehearsal fits
+
+
+def mix_rehearse(live, idle, plan, enter_ms, say=lambda *x: None, unsure=False):
     """Before a mix, with time in hand: the new song (deck idle) plays
     silently, its beats where the plan puts them (so many whole beats before
     it comes in), both decks are heard over the same seconds, and the plan's
-    entry is moved by how far apart the beats were heard to fall. Leaves the
+    entry is moved by how far apart the beats were heard to fall: a little
+    (the hits' attack, within 60 ms), or a long way only when where a song's
+    beats fall was a guess (`unsure`). Leaves the
     new song cued at the entry again. Returns the seconds moved (0 when there
     wasn't time, or nothing was heard clearly), None if the cue was lost."""
     beat = plan["beat"]
-    need = 1 + MIX_REHEARSE_LISTEN + 1 + MIX_REHEARSE_CLEAR
-    begin = enter_ms - math.ceil(need / beat) * beat * 1000     # the same place in the beat, that much sooner
-    if begin - 3000 < time.time() * 1000 + 1500:
+    for seconds, clear in MIX_REHEARSALS:
+        begin = enter_ms - math.ceil((1 + seconds + 1 + clear) / beat) * beat * 1000    # the same place in the beat, sooner
+        if begin - 3000 >= time.time() * 1000 + 1500:
+            break
+    else:
         return 0.0
     mix_op(idle, {"type": "go", "start": begin, "time": plan["entry"], "rate": plan["rate"], "preroll": 3,
-                  "until": begin + (2 + MIX_REHEARSE_LISTEN) * 1000, "lanes": {}},
+                  "until": begin + (2 + seconds) * 1000, "lanes": {}},
            timeout=max(10, (begin - time.time() * 1000) / 1000 + 10))
     wait = begin / 1000 + 1 - time.time()
     if wait > 0:
         time.sleep(wait)
     heard = {}
     def listen(deck):
-        heard[deck] = mix_op(deck, {"type": "envelope", "seconds": MIX_REHEARSE_LISTEN}, timeout=MIX_REHEARSE_LISTEN + 8)
+        heard[deck] = mix_op(deck, {"type": "envelope", "seconds": seconds}, timeout=seconds + 8)
     threads = [threading.Thread(target=listen, args=(d,)) for d in (live, idle)]
     for t in threads:
         t.start()
     for t in threads:
         t.join()
-    gap, sure, by, other = mix_heard_gap(heard.get(live), heard.get(idle), beat, True)
+    gap, sure, by, other = mix_heard_gap(heard.get(live), heard.get(idle), beat, unsure)
     move = sure >= MIX_SYNC_SURE and abs(gap) >= MIX_SYNC_SMALL
     mix_log("sync ahead", {"gap ms": round(gap * 1000), "sure": round(sure, 2), "by": by,
                            "other ms": round(other[0] * 1000), "other sure": round(other[1], 2), "moved": move})
@@ -6083,7 +6250,8 @@ def mix_resync(plan, old):
         t.start()
     for t in threads:
         t.join()
-    gap, sure, by, other = mix_heard_gap(heard.get(old), heard.get(new), plan["beat"], True)
+    # Anywhere in the beat only when a song's beats were placed on a guess.
+    gap, sure, by, other = mix_heard_gap(heard.get(old), heard.get(new), plan["beat"], bool(plan.get("unsure")))
     nudge = sure >= MIX_SYNC_SURE and abs(gap) >= MIX_SYNC_SMALL
     if nudge:
         # b late by gap: it should be that much further on (in its own time).

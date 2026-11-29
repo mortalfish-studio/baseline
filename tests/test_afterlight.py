@@ -2230,14 +2230,14 @@ class MixTests(TempCase):
         return moved, plan, sent
 
     def test_rehearsal_moves_the_entry_before_anything_is_heard(self):
-        moved, plan, sent = self.rehearse(60, (0.23, 1.8))
-        self.assertAlmostEqual(moved, 0.23)
-        self.assertAlmostEqual(plan["entry"], 30 + 0.23 * 1.02, places=3)
+        moved, plan, sent = self.rehearse(60, (0.023, 1.8))
+        self.assertAlmostEqual(moved, 0.023)
+        self.assertAlmostEqual(plan["entry"], 30 + 0.023 * 1.02, places=3)
         go = next(op for deck, op in sent if op["type"] == "go")
         self.assertEqual(go["lanes"], {})                               # silent: no level is ever raised
         beats = (61000_000 - go["start"]) / 500                           # whole beats before it comes in
         self.assertAlmostEqual(beats, round(beats), places=6)
-        self.assertGreaterEqual(1060 - go["start"] / 1000 - 1 - al.MIX_REHEARSE_LISTEN, al.MIX_REHEARSE_CLEAR)
+        self.assertGreaterEqual(1060 - go["start"] / 1000 - 1 - 6, 9)
         self.assertEqual(sent[-1], ("b", {"type": "cue", "time": plan["entry"], "rate": 1.02}))
 
     def test_rehearsal_leaves_a_faint_hearing_and_a_short_lead_alone(self):
@@ -2247,6 +2247,97 @@ class MixTests(TempCase):
         self.assertEqual((moved, plan["entry"], sent), (0.0, 30.0, []))
         moved, plan, sent = self.rehearse(60, (-0.2, 1.8), entry=0.02)   # never before the song's start
         self.assertGreaterEqual(plan["entry"], 0)
+
+    def test_known_beats_are_only_fine_tuned_never_jumped(self):
+        for unsure in (False, True):
+            clock, firsts = [1000.0], []
+            plan = {"live": "b", "style": "swap", "startMs": 1000_000, "endMs": 1000_000 + 30_000, "enter": 0, "swap": 15,
+                    "beat": 0.48, "rate": 1.0, "entry": 30.0, "unsure": unsure}
+            with mock.patch.object(al.time, "time", lambda: clock[0]), \
+                 mock.patch.object(al.time, "sleep", lambda t: clock.__setitem__(0, clock[0] + t)), \
+                 mock.patch.object(al, "mix_op", lambda deck, op, **k: {"ok": True}), \
+                 mock.patch.object(al, "mix_heard_gap", lambda a, b, beat, first: firsts.append(first) or (0.0, 0.0, "thump", (0.0, 0.0))), \
+                 mock.patch.object(al, "mix_log", lambda *a: None):
+                al.mix_resync(plan, "a")
+                al.mix_rehearse("a", "b", plan, 1060_000, unsure=unsure)
+            self.assertEqual((firsts[0], firsts[-1], any(firsts[1:-1])), (unsure, unsure, False))
+        self.assertTrue(al.mix_grid_placed({"ok": True, "sure": 0.5}))
+        self.assertFalse(al.mix_grid_placed({"ok": True, "sure": 0.4}))              # heard half a beat out, this faint
+
+    def test_the_tempo_that_holds_together_places_the_beats(self):
+        f = lambda bpm, offset, sure, split: {"bpm": bpm, "offset": offset, "sure": sure, "split": split, "weak": sure}
+        # A busy intro led the search off (128.94): the catalogue's 124 holds together.
+        led_off = {"ok": True, "offset": 0.3063, "period": 60 / 128.94, "bpm": 128.94, "sure": 0.45, "split": 0.2,
+                   "folds": [f(123.0, 0.3, 0.3, 0.09), f(124.0, 0.1195, 0.45, 0.006), f(125.0, 0.2, 0.3, 0.1)]}
+        grid = al.mix_grid_listed(led_off, {"bpm": 124})
+        self.assertEqual((grid["offset"], grid["bpm"], grid["true"], grid["heard"]), (0.1195, 124.0, True, 128.94))
+        # The catalogue's a beat a minute out: the whole number beside it holds, it doesn't.
+        out = {"ok": True, "offset": 0.3, "period": 60 / 124.01, "bpm": 124.01, "sure": 0.57, "split": 0.004,
+               "folds": [f(123.0, 0.31, 0.55, 0.095), f(124.0, 0.326, 0.57, 0.004), f(125.0, 0.1, 0.4, 0.1)]}
+        self.assertEqual(al.mix_grid_listed(out, {"bpm": 123})["bpm"], 124.0)
+        # As good as any, the catalogue's wins; and a song between whole numbers keeps the search's find.
+        even = {**out, "folds": [f(123.0, 0.31, 0.55, 0.009), f(124.0, 0.326, 0.57, 0.004)]}
+        self.assertEqual(al.mix_grid_listed(even, {"bpm": 123})["bpm"], 123.0)
+        # Nor does a neighbour that only holds loosely take it (heard live: 21 ms against the real one's 41).
+        loose = {**out, "split": 0.0406, "folds": [f(123.0, 0.173, 0.31, 0.021), f(124.0, 0.12, 0.34, 0.041)]}
+        self.assertEqual((al.mix_grid_listed(loose, {"bpm": 124})["bpm"], al.mix_grid_listed(loose, {"bpm": 124})["true"]), (124.0, False))
+        between = {"ok": True, "offset": 0.2, "period": 60 / 127.5, "bpm": 127.5, "sure": 0.8, "split": 0.003,
+                   "folds": [f(127.0, 0.1, 0.5, 0.06), f(128.0, 0.3, 0.5, 0.06)]}
+        self.assertEqual((al.mix_grid_listed(between, {"bpm": 128})["bpm"], al.mix_grid_listed(between, {"bpm": 128})["true"]), (127.5, True))
+        # Nothing holds (a breakdown): the catalogue's, unconfirmed.
+        none = {**out, "split": 0.2, "folds": [f(123.0, 0.31, 0.2, 0.2), f(124.0, 0.326, 0.2, 0.15)]}
+        self.assertEqual((al.mix_grid_listed(none, {"bpm": 123})["bpm"], al.mix_grid_listed(none, {"bpm": 123})["true"]), (123.0, False))
+        self.assertEqual(al.mix_tempos({"bpm": 124}), [122.0, 123.0, 124.0, 125.0, 126.0])
+
+    def test_a_faint_tempo_is_the_listed_one_however_far_off(self):
+        heard = {"ok": True, "offset": 0.1, "period": 60 / 132.06, "bpm": 132.06, "sure": 0.46}
+        self.assertAlmostEqual(al.mix_grid_listed(heard, {"bpm": 124}, 8.0)["period"], 60 / 124, places=5)
+
+    def test_the_playing_song_is_heard_again_just_before_and_the_mix_starts_on_its_beat(self):
+        def nearer(fold, lead=60.0, start=300.0):
+            clock = [1000.0]
+            plan = {"style": "swap", "start": start, "beat": 0.48387, "grids": {"a": [0.024, 0.48387], "b": [0.1, 0.48]}}
+            with mock.patch.object(al.time, "time", lambda: clock[0]), \
+                 mock.patch.object(al.time, "sleep", lambda t: clock.__setitem__(0, clock[0] + t)), \
+                 mock.patch.object(al, "mix_op", lambda deck, op, **k: {"ok": True, "folds": [fold]} if fold else {"ok": True}), \
+                 mock.patch.object(al, "mix_log", lambda *a: None):
+                return al.mix_nearer("a", plan, lead), plan, clock[0] - 1000
+        # A song a hair off a whole tempo: its beats had moved on 190 ms since they were placed.
+        moved, plan, waited = nearer({"bpm": 124.0, "offset": 0.214, "sure": 0.4, "split": 0.009})
+        self.assertAlmostEqual(moved, 0.19, places=3)
+        self.assertAlmostEqual(plan["start"], 300.19, places=3)
+        self.assertAlmostEqual(plan["grids"]["a"][0], 0.214, places=3)
+        self.assertAlmostEqual(waited, 60 - al.MIX_NEARER_LEAD, places=1)             # as late as leaves room for the rest
+        # Too faint, falling apart, no time, or an add-on that can't say: left alone.
+        for fold, lead in (({"bpm": 124.0, "offset": 0.214, "sure": 0.1, "split": 0.009}, 60),
+                           ({"bpm": 124.0, "offset": 0.214, "sure": 0.4, "split": 0.09}, 60),
+                           ({"bpm": 124.0, "offset": 0.214, "sure": 0.4, "split": 0.009}, 25), (None, 60)):
+            moved, plan, waited = nearer(fold, lead)
+            self.assertEqual((moved, plan["start"]), (0.0, 300.0))
+
+    def test_rehearsal_is_shorter_in_a_hurry(self):
+        moved, plan, sent = self.rehearse(al.MIX_SOON_REHEARSED - 1.5, (0.1, 1.8))     # Mix now, a late mix
+        self.assertAlmostEqual(moved, 0.1)
+        self.assertEqual([op["seconds"] for deck, op in sent if op["type"] == "envelope"], [4, 4])
+
+    def test_a_thump_only_just_out_of_the_attacks_reach_does_not_win(self):
+        env = {"attack": {"sharp": True}}
+        with mock.patch.object(al, "mix_gap", lambda a, b, beat, within=None: (0.017, 1.95) if "sharp" in a else (-0.061, 2.3)):
+            gap, sure, by, other = al.mix_heard_gap(env, env, 0.48, True)
+        self.assertEqual((by, gap), ("attack", 0.017))
+        with mock.patch.object(al, "mix_gap", lambda a, b, beat, within=None: (0.017, 1.95) if "sharp" in a else (-0.12, 2.3)):
+            self.assertEqual(al.mix_heard_gap(env, env, 0.48, True)[:3], (-0.12, 2.3, "thump"))
+
+    def test_a_tempo_heard_a_hair_off_the_listed_one_is_the_listed_one(self):
+        heard = {"ok": True, "offset": 0.1, "period": 60 / 123.6, "bpm": 123.6, "sure": 0.46}
+        grid = al.mix_grid_listed(heard, {"bpm": 124}, 8.0)
+        self.assertAlmostEqual(grid["period"], 60 / 124, places=5)
+        beat = 0.1 + round((8.0 - 0.1) / heard["period"]) * heard["period"]          # a beat it heard, near the middle
+        away = (beat - grid["offset"]) / grid["period"] % 1
+        self.assertLess(min(away, 1 - away), 0.001)                                    # still a beat
+        off = {"ok": True, "offset": 0.1, "period": 60 / 123.0, "bpm": 123.0, "sure": 0.9}
+        self.assertEqual(al.mix_grid_listed(off, {"bpm": 125}, 8.0), off)             # the catalogue's the one that's wrong
+        self.assertEqual(al.mix_grid_listed(heard, {"bpm": 124}, None), heard)
 
     def test_resync_ignores_a_big_jump_and_bends_tempo_only_a_hair(self):
         clock = [1000.0]
