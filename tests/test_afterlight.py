@@ -2217,6 +2217,37 @@ class MixTests(TempCase):
         self.assertEqual(by, "thump")
         self.assertAlmostEqual(gap, 0.2, delta=0.01)
 
+    def rehearse(self, lead, heard, entry=30.0):
+        clock = [1000.0]
+        sent = []
+        plan = {"live": "b", "style": "swap", "enter": 0, "swap": 15, "beat": 0.5, "rate": 1.02, "entry": entry}
+        with mock.patch.object(al.time, "time", lambda: clock[0]), \
+             mock.patch.object(al.time, "sleep", lambda t: clock.__setitem__(0, clock[0] + t)), \
+             mock.patch.object(al, "mix_op", lambda deck, op, **k: sent.append((deck, op)) or {"ok": True}), \
+             mock.patch.object(al, "mix_heard_gap", lambda a, b, beat, first: (*heard, "thump", (0.0, 0.0))), \
+             mock.patch.object(al, "mix_log", lambda *a: None):
+            moved = al.mix_rehearse("a", "b", plan, (1000 + lead) * 1000)
+        return moved, plan, sent
+
+    def test_rehearsal_moves_the_entry_before_anything_is_heard(self):
+        moved, plan, sent = self.rehearse(60, (0.23, 1.8))
+        self.assertAlmostEqual(moved, 0.23)
+        self.assertAlmostEqual(plan["entry"], 30 + 0.23 * 1.02, places=3)
+        go = next(op for deck, op in sent if op["type"] == "go")
+        self.assertEqual(go["lanes"], {})                               # silent: no level is ever raised
+        beats = (61000_000 - go["start"]) / 500                           # whole beats before it comes in
+        self.assertAlmostEqual(beats, round(beats), places=6)
+        self.assertGreaterEqual(1060 - go["start"] / 1000 - 1 - al.MIX_REHEARSE_LISTEN, al.MIX_REHEARSE_CLEAR)
+        self.assertEqual(sent[-1], ("b", {"type": "cue", "time": plan["entry"], "rate": 1.02}))
+
+    def test_rehearsal_leaves_a_faint_hearing_and_a_short_lead_alone(self):
+        moved, plan, sent = self.rehearse(60, (0.23, 1.0))
+        self.assertEqual((moved, plan["entry"]), (0.0, 30.0))
+        moved, plan, sent = self.rehearse(12, (0.23, 1.8))
+        self.assertEqual((moved, plan["entry"], sent), (0.0, 30.0, []))
+        moved, plan, sent = self.rehearse(60, (-0.2, 1.8), entry=0.02)   # never before the song's start
+        self.assertGreaterEqual(plan["entry"], 0)
+
     def test_resync_ignores_a_big_jump_and_bends_tempo_only_a_hair(self):
         clock = [1000.0]
         gaps = iter([(0.004, 2.0), (-0.205, 1.9), (0.02, 1.6), (0.03, 1.6)])   # start, then each 8 bars

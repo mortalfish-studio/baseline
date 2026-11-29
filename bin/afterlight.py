@@ -5753,6 +5753,13 @@ def deck_mix_cue(a, b, live, idle, url_b, say, route=None, wanted=lambda: True, 
         say("too late to start" if lead < 5 else "not wanted any more", round(lead, 1))
         return None
     enter_ms = start_ms + plan["enter"] * 1000
+    # A rehearsal nobody hears: the new song plays silently, in the place the
+    # plan gives its beats, against the old one, and is moved onto them before
+    # the mix (a remembered grid, or a faint hearing, can be half a beat out).
+    moved = mix_rehearse(live, idle, plan, enter_ms, say) if plan["style"] != "cut" else 0.0
+    if moved is None or not wanted():
+        say("the playing song stopped" if moved is None else "not wanted any more")
+        return None
     # Levels: the old song stays where it is; the new one is evened out to it.
     trim_a = (look_a.get("eq") or {}).get("gain") or 1.0
     trim_a = trim_a if 0.3 <= trim_a <= 1.5 else 1.0
@@ -6001,10 +6008,57 @@ def mix_heard_gap(env_a, env_b, beat, first):
     sharp_a, sharp_b = (env_a or {}).get("attack"), (env_b or {}).get("attack")
     fine = mix_gap(sharp_a, sharp_b, beat, within=MIX_SYNC_DRIFT) if sharp_a and sharp_b else (0.0, 0.0)
     # The thump saying they're far apart, clearly, comes first: the attack only looks close by.
-    far = first and low[1] >= MIX_SYNC_SURE and abs(low[0]) > MIX_SYNC_DRIFT
+    # (Well apart: the thump is only good to about 20 ms, and one just past what
+    # the attack looks over has, heard live, been the attack's 17 ms mis-read as 61.)
+    far = first and low[1] >= MIX_SYNC_SURE and abs(low[0]) > MIX_SYNC_DRIFT * 1.5
     if fine[1] >= MIX_SYNC_SURE and not far:
         return fine[0], fine[1], "attack", low
     return low[0], low[1], "thump", fine
+
+
+MIX_REHEARSE_LISTEN = 6        # seconds the two are heard together, the new one silent, before a mix
+MIX_REHEARSE_CLEAR = 9         # seconds left clear after that, to cue the new song again and set it going
+
+
+def mix_rehearse(live, idle, plan, enter_ms, say=lambda *x: None):
+    """Before a mix, with time in hand: the new song (deck idle) plays
+    silently, its beats where the plan puts them (so many whole beats before
+    it comes in), both decks are heard over the same seconds, and the plan's
+    entry is moved by how far apart the beats were heard to fall. Leaves the
+    new song cued at the entry again. Returns the seconds moved (0 when there
+    wasn't time, or nothing was heard clearly), None if the cue was lost."""
+    beat = plan["beat"]
+    need = 1 + MIX_REHEARSE_LISTEN + 1 + MIX_REHEARSE_CLEAR
+    begin = enter_ms - math.ceil(need / beat) * beat * 1000     # the same place in the beat, that much sooner
+    if begin - 3000 < time.time() * 1000 + 1500:
+        return 0.0
+    mix_op(idle, {"type": "go", "start": begin, "time": plan["entry"], "rate": plan["rate"], "preroll": 3,
+                  "until": begin + (2 + MIX_REHEARSE_LISTEN) * 1000, "lanes": {}},
+           timeout=max(10, (begin - time.time() * 1000) / 1000 + 10))
+    wait = begin / 1000 + 1 - time.time()
+    if wait > 0:
+        time.sleep(wait)
+    heard = {}
+    def listen(deck):
+        heard[deck] = mix_op(deck, {"type": "envelope", "seconds": MIX_REHEARSE_LISTEN}, timeout=MIX_REHEARSE_LISTEN + 8)
+    threads = [threading.Thread(target=listen, args=(d,)) for d in (live, idle)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    gap, sure, by, other = mix_heard_gap(heard.get(live), heard.get(idle), beat, True)
+    move = sure >= MIX_SYNC_SURE and abs(gap) >= MIX_SYNC_SMALL
+    mix_log("sync ahead", {"gap ms": round(gap * 1000), "sure": round(sure, 2), "by": by,
+                           "other ms": round(other[0] * 1000), "other sure": round(other[1], 2), "moved": move})
+    if move:
+        # b late by gap: it comes in that much further on (in its own time).
+        entry = plan["entry"] + gap * plan["rate"]
+        plan["entry"] = round(entry if entry >= 0 else entry + beat * plan["rate"], 3)
+    cued = mix_op(idle, {"type": "cue", "time": plan["entry"], "rate": plan["rate"]}, timeout=10)
+    if not cued.get("ok"):
+        say("couldn't cue the new song again", cued)
+        return None
+    return gap if move else 0.0
 
 
 def mix_resync(plan, old):
