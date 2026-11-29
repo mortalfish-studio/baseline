@@ -2168,6 +2168,8 @@ def sonos_private(ip):
 
 def sonos_call(ip, service, action, args=None, timeout=2.5):
     """One UPnP action on one speaker; the reply's fields as a dict, or None."""
+    if action in {"BecomeCoordinatorOfStandaloneGroup", "SetAVTransportURI"}:
+        SONOS_ROOMS_HELD.clear()        # the groups may be about to change: asked afresh next time
     import urllib.request
     import xml.etree.ElementTree as ET
     from xml.sax.saxutils import escape
@@ -2236,10 +2238,23 @@ def sonos_parse_groups(xml_text):
     return rooms
 
 
+SONOS_ROOMS_KEEP = 2.0         # seconds the rooms heard are kept, within one run
+SONOS_ROOMS_HELD = {}
+
+
 def sonos_rooms(refresh=False):
     """The rooms right now, from any speaker we know (found again when none answer)."""
+    # Asked many times a second by the Deck's watcher, and a speaker that's slow
+    # to answer made each asking take seconds (the watcher then looked at a
+    # room every ten seconds, not every two): what was heard is kept for a
+    # couple of seconds, and the speaker that answered is asked first next time.
+    held = SONOS_ROOMS_HELD
+    if not refresh and held.get("by") is sonos_call and time.time() - held.get("at", 0) < SONOS_ROOMS_KEEP:
+        return held["rooms"]
     cache = read_json(SONOS_CACHE, {})
     known = [ip for ip in cache.get("speakers", []) if sonos_private(ip)]
+    if held.get("ip") in known:
+        known = [held["ip"]] + [ip for ip in known if ip != held["ip"]]
     tries = [lambda: known, sonos_discover] if known and not refresh else [sonos_discover]
     for find in tries:      # the search only runs if no known speaker answers
         ips = find()
@@ -2247,6 +2262,8 @@ def sonos_rooms(refresh=False):
             reply = sonos_call(ip, "ZoneGroupTopology", "GetZoneGroupState")
             rooms = sonos_parse_groups(reply.get("ZoneGroupState", "")) if reply else []
             if rooms:
+                held.update(at=time.time(), rooms=rooms, ip=ip, by=sonos_call)
+                known = sorted(known)
                 # Remember the speakers, and the room names for OmaRelay to hand
                 # Grok (kept up to date: rewritten when they change, or daily).
                 speakers = sorted({r["ip"] for r in rooms} | set(ips))[:32]
@@ -6472,7 +6489,10 @@ def deck_tick(last):
         # The next song has a dedication: as this one ends, the room says it
         # first and then goes straight into the song.
         left = status.get("length", 0) - status.get("time", 0)
-        if status.get("playing") and status.get("length") and 0 < left <= 3.5 and 0 <= index < len(pushed) - 1:
+        # (A room that crossfades starts the next song some seconds before
+        # this one's end: the voice has to come in before that.)
+        if status.get("playing") and status.get("length") and 0 < left <= (ROOM_SAY_LEAD_FADE if deck.get("crossfade", True) else ROOM_SAY_LEAD) \
+                and 0 <= index < len(pushed) - 1:
             coming = next((s for s in deck["set"][:1] if s["uid"] == pushed[index + 1]), None)
             if coming and deck_voice_due({**deck, "now": coming}):
                 rid = coming["rid"]
@@ -6637,7 +6657,27 @@ def deck_run():
                 status = last
             idle = idle + 1 if status is None else 0
             last = status
-            time.sleep(1.5 if deck_where_room(deck_read()) is None else 2.5)
+            deck = deck_read()
+            if deck_where_room(deck) is None:
+                time.sleep(1.5)
+            elif deck_voice_soon(deck, status):
+                time.sleep(0.6)     # a dedication to say as this song ends: looked at often enough to catch its last seconds
+            else:
+                time.sleep(2.5)
+
+
+ROOM_SAY_LEAD = 4              # seconds before a song's end a room is given the next one's dedication
+ROOM_SAY_LEAD_FADE = 15        # ...when the room crossfades (it starts the next song about twelve seconds early)
+
+
+def deck_voice_soon(deck, status):
+    """In a room, the song playing has under twenty-five seconds left and the next
+    one has a dedication to say first. (Looked at every few seconds, the
+    Deck missed those last seconds: the requested song started, and the voice
+    cut in on it twenty seconds later.)"""
+    coming = deck["set"][0] if deck.get("set") else None
+    left = ((status or {}).get("length") or 0) - ((status or {}).get("time") or 0)
+    return bool(coming and (status or {}).get("length") and 0 < left <= 25 and deck_voice_due({**deck, "now": coming}))
 
 
 # ---- Beatport in the Deck: tracks found through Beatport's own search, your
@@ -8656,7 +8696,15 @@ def deck_say(uid, before=False):
     if room:
         mp3 = voice_mp3(wav)
         track = int((sonos_call(room["ip"], "AVTransport", "GetPositionInfo", {"InstanceID": 0}) or {}).get("Track") or 0)
-        return bool(mp3 and track) and deck_room_clip(deck, room, mp3, length, track + (1 if before else 0), song=song)
+        pushed = deck.get("pushed") or []
+        if song["uid"] in pushed:
+            # Where the song itself sits in the room's queue: the room may already
+            # have crossfaded on to it (one after "the track playing" was then the
+            # song after, and the requested song was skipped).
+            track = (deck.get("pushedFrom") or 1) + pushed.index(song["uid"])
+        elif before:
+            track += 1
+        return bool(mp3 and track) and deck_room_clip(deck, room, mp3, length, track, song=song)
     time.sleep(2.5)             # let the song get going: the voice talks over its intro
     deck_laptop_clip(song, wav, length, moment=True)
     return True
