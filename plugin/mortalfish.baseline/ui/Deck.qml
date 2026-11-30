@@ -3353,6 +3353,23 @@ Item {
                 }
                 Label { Layout.leftMargin: 14; Layout.fillWidth: true; text: strings.t("deck.mixLengthAbout"); font.pixelSize: Style.font.caption; opacity: 0.5; elide: Text.ElideRight }
               }
+              // After a mix: each song back to its own tempo, or the set's tempo carried on.
+              RowLayout {
+                visible: root.canMix
+                spacing: 0
+                PanelLabel { text: strings.t("deck.mixTempo") }
+                Segmented {
+                  tone: root.teal; ink: root.ink
+                  dim: !root.mixing
+                  current: root.deck.mixTempo === "ride" ? "ride" : "own"
+                  model: [{ key: "own", label: strings.t("deck.mixTempoOwn") }, { key: "ride", label: strings.t("deck.mixTempoRide") }]
+                  onPicked: function(key) {
+                    root.deck = Object.assign({}, root.deck, { mixTempo: key })
+                    root.run(["deck", "mixes", "tempo", key])
+                  }
+                }
+                Label { Layout.leftMargin: 14; Layout.fillWidth: true; text: strings.t(root.deck.mixTempo === "ride" ? "deck.mixTempoRideAbout" : "deck.mixTempoOwnAbout"); font.pixelSize: Style.font.caption; opacity: 0.5; elide: Text.ElideRight }
+              }
               // Songs that aren't mixed: a crossfade or straight on, on the laptop and in a room.
               RowLayout {
                 spacing: 0

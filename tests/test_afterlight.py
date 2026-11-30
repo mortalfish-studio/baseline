@@ -3644,3 +3644,38 @@ class SignInAndBluetoothTests(TempCase):
         self.assertTrue(al.BT_MAC.fullmatch("68:54:FD:00:11:22"))
         for bad in ("68:54:FD:00:11", "68:54:FD:00:11:22;rm", "--help"):
             self.assertIsNone(al.BT_MAC.fullmatch(bad))
+
+
+class TempoRideTests(TempCase):
+    def plan(self, style="swap"):
+        return al.mix_plan({"bpm": 124, "uid": "a"}, {"bpm": 126, "uid": "b"}, 360, 0.1, 0.05,
+                           beat_a=60 / 124, beat_b=60 / 126, style=style, bars=16)
+
+    def test_at_its_own_tempo_the_plan_is_unchanged(self):
+        plan = self.plan()
+        self.assertEqual(al.mix_rated(plan, 1.0), plan)
+
+    def test_a_faster_playing_song_shortens_the_mix_on_the_wall_and_speeds_the_new_one(self):
+        plan = self.plan()
+        rated = al.mix_rated(copy.deepcopy(plan), 1.02)
+        self.assertEqual(rated["start"], plan["start"])                 # still the same place in the song
+        self.assertAlmostEqual(rated["seconds"], plan["seconds"] / 1.02, places=2)
+        self.assertAlmostEqual(rated["beat"], plan["beat"] / 1.02, places=3)
+        self.assertAlmostEqual(rated["rate"], plan["rate"] * 1.02, places=4)
+        last_a = plan["lanes"]["a"]["gain"][-1][0]
+        self.assertAlmostEqual(rated["lanes"]["a"]["gain"][-1][0], last_a / 1.02, places=2)
+
+    def test_a_cut_brings_the_new_song_in_at_its_own_tempo(self):
+        rated = al.mix_rated(self.plan("cut"), 1.02)
+        self.assertEqual(rated["rate"], 1.0)
+
+    def test_riding_eases_halfway_home_and_never_far(self):
+        deck = al.deck_read()
+        deck["mixTempo"] = "ride"
+        with mock.patch.object(al, "deck_read", return_value=deck):
+            self.assertAlmostEqual(al.mix_ride_rate({"rate": 1.02, "style": "swap"}), 1.01)
+            self.assertEqual(al.mix_ride_rate({"rate": 1.1, "style": "swap"}), 1 + al.MIX_RIDE_MAX)
+            self.assertEqual(al.mix_ride_rate({"rate": 1.02, "style": "cut"}), 1.0)
+        deck["mixTempo"] = "own"
+        with mock.patch.object(al, "deck_read", return_value=deck):
+            self.assertEqual(al.mix_ride_rate({"rate": 1.02, "style": "swap"}), 1.0)

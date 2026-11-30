@@ -4528,7 +4528,7 @@ DECK_DETAILS_LOCK = STATE.parent / "deck-details.lock"
 DECK_UNDO = STATE.parent / "deck-undo.json"           # the set before each of the last changes
 DECK_SETS = STATE.parent / "deck-sets.json"           # sets you saved
 DECK_EMPTY = {"now": None, "set": [], "played": [], "pinned": [], "where": {"kind": "laptop"}, "playing": False,
-              "paused": False, "sleep": None, "crossfade": True, "mixes": True, "mixStyle": None, "mixBars": 0, "mixView": "overlap", "mixPicks": {},
+              "paused": False, "sleep": None, "crossfade": True, "mixes": True, "mixStyle": None, "mixBars": 0, "mixView": "overlap", "mixTempo": "own", "mixPicks": {},
               "mixNow": None, "mixDeck": None, "primed": None,
               "autodj": False, "autodjAt": 0, "handoff": "",
               "pushed": [], "pushedFrom": 1, "expect": None, "was": None, "updated": 0,
@@ -5839,6 +5839,25 @@ def mix_grid_kept(song, heard=None):
             "listed": held or (listed > 0 and abs(period - 60 / listed) < 1e-9)}
 
 
+def mix_rated(plan, rate_a):
+    """A plan (made in the playing song's own time) for that song playing at
+    rate_a: its start stays a place in the song, but the mix's lengths, its
+    beat and its lanes become real seconds, and the new song plays at the
+    tempo heard, not the old song's own. Unchanged at its own tempo."""
+    if not plan or abs(rate_a - 1) < 1e-4:
+        return plan
+    k = 1 / rate_a
+    plan = {**plan, "rateA": round(rate_a, 5)}
+    for key in ("seconds", "swap", "enter"):
+        plan[key] = round(plan[key] * k, 3)
+    plan["beat"] = round(plan["beat"] * k, 4)
+    plan["lanes"] = {d: {name: [[round(t * k, 3), v] for t, v in points] for name, points in lanes.items()}
+                     for d, lanes in plan["lanes"].items()}
+    if plan["style"] != "cut":
+        plan["rate"] = round(plan["rate"] * rate_a, 5)
+    return plan
+
+
 def deck_mix_cue(a, b, live, idle, url_b, say, route=None, wanted=lambda: True, style=None, bars=0, chosen=False,
                  soon=False, quick=False):
     """deck_mix's work: hear both songs' beats, cue b silently on the idle
@@ -5967,10 +5986,18 @@ def deck_mix_cue(a, b, live, idle, url_b, say, route=None, wanted=lambda: True, 
     # Beats that can't be lined up aren't blended: a cut on the downbeat
     # instead, unless this mix's style was picked by hand.
     blend = chosen or (fair(grid_a, a) and fair(grid_b, b))
+    # The playing song may not be at its own tempo (the set's tempo carried on
+    # from the last mix): the plan is in its own time, and timed on the wall.
+    rate_a = look_a.get("rate") if 0.9 <= (look_a.get("rate") or 0) <= 1.1 else 1.0
     def planned(soonest, notbefore, bars):
-        return mix_plan(a, b, length_a, heard(grid_a, "offset", a) or 0, heard(grid_b, "offset", b) or 0,
-                        heard(grid_a, "period", a), heard(grid_b, "period", b),
-                        style=style if blend else "cut", bars=bars, soonest=soonest, notbefore=notbefore)
+        def make(chosen_style):
+            return mix_plan(a, b, length_a, heard(grid_a, "offset", a) or 0, heard(grid_b, "offset", b) or 0,
+                            heard(grid_a, "period", a), heard(grid_b, "period", b),
+                            style=chosen_style, bars=bars, soonest=soonest, notbefore=notbefore)
+        plan = make(style if blend else "cut")
+        if plan and plan["style"] != "cut" and abs(plan["rate"] * rate_a - 1) > MIX_RATE_MAX:
+            plan = make("cut")       # matching the carried tempo would stretch the new song too far
+        return mix_rated(plan, rate_a)
     plan = planned(soonest, (look_a.get("time") or 0) + 10, bars)
     if not plan and soon:
         plan = planned((look_a.get("time") or 0) + 10, (look_a.get("time") or 0) + 10, bars)
@@ -6004,7 +6031,7 @@ def deck_mix_cue(a, b, live, idle, url_b, say, route=None, wanted=lambda: True, 
         if not look.get("ok") or look.get("paused"):
             say("the playing song stopped", look)
             return None, None, 0
-        start = look["wall"] + (plan["start"] - look["time"]) * 1000
+        start = look["wall"] + (plan["start"] - look["time"]) / plan.get("rateA", 1) * 1000
         lead = (start - time.time() * 1000) / 1000
         say("plan", {k: v for k, v in plan.items() if k != "lanes"}, "starts in", round(lead, 1), "cued", cued)
         return look, start, lead
@@ -6063,8 +6090,24 @@ def deck_mix_finish(plan, live_before):
     if plan.get("style") == "cut":
         time.sleep(3)                       # the echo rings on after the old song's gone
     mix_op(live_before, {"type": "reset"})
-    mix_op(plan["live"], {"type": "reset", "seconds": mix_home_seconds(plan), "ease": True, "gain": plan.get("trimB", 1)})
+    mix_op(plan["live"], {"type": "reset", "seconds": mix_home_seconds(plan), "ease": True, "gain": plan.get("trimB", 1),
+                          "rate": mix_ride_rate(plan)})
     beatport_bridge({"type": "mixing", "seconds": 0})
+
+
+MIX_RIDE_MAX = 0.03            # riding the set's tempo: a song plays at most 3% off its own
+MIX_RIDE_SHARE = 0.5           # ...and after each mix eases this share of the way back to its own
+
+
+def mix_ride_rate(plan):
+    """Where the new song's tempo settles after a mix: its own (1), or with
+    the set's tempo carried on (deck mixes tempo ride), the tempo it came in
+    at, eased only part of the way home, so a set drifts with its songs
+    rather than stepping at each one; never more than a few percent out."""
+    if (deck_read().get("mixTempo") or "own") != "ride" or plan.get("style") == "cut":
+        return 1.0
+    rate = 1 + (plan["rate"] - 1) * (1 - MIX_RIDE_SHARE)
+    return round(max(1 - MIX_RIDE_MAX, min(1 + MIX_RIDE_MAX, rate)), 5)
 
 
 MIX_HOME_BARS = 64             # the new song's tempo eases back to its own over about this many bars
@@ -6132,7 +6175,8 @@ def deck_mix_preview(deck):
 
 
 def deck_mix_set(d, args):
-    """deck mixes style <style|auto>, bars <0|8|16|32>, view <overlap|stacked|split>, pick <uid> <style|auto>."""
+    """deck mixes style <style|auto>, bars <0|8|16|32>, view <overlap|stacked|split>, tempo <own|ride>,
+    pick <uid> <style|auto>."""
     if args[:1] == ["style"] and len(args) == 2 and args[1] in MIX_STYLES + ("auto",):
         d["mixStyle"] = None if args[1] == "auto" else args[1]
         d["mixes"] = True
@@ -6140,6 +6184,8 @@ def deck_mix_set(d, args):
         d["mixBars"] = int(args[1])
     elif args[:1] == ["view"] and len(args) == 2 and args[1] in ("overlap", "stacked", "split"):
         d["mixView"] = args[1]
+    elif args[:1] == ["tempo"] and len(args) == 2 and args[1] in ("own", "ride"):
+        d["mixTempo"] = args[1]
     elif args[:1] == ["pick"] and len(args) == 3 and args[2] in MIX_STYLES + ("auto",):
         picks = {u: v for u, v in (d.get("mixPicks") or {}).items()
                  if any(x["uid"] == u for x in d["set"])}          # only songs still to come

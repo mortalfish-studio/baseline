@@ -354,7 +354,8 @@
 
   // Back to plain playing: EQ flat, filters open, full level, and the tempo
   // eased home over `seconds` (keylocked): in a straight line, or with
-  // `ease` on an S-curve, so neither its start nor its end is heard.
+  // `ease` on an S-curve, so neither its start nor its end is heard. `rate`
+  // is where home is (its own tempo, 1, unless the set's tempo carries on).
   function reset(op) {
     if (!strip) return { ok: true };
     const s = strip;
@@ -362,12 +363,14 @@
     const home = { ...NEUTRAL, gain: Math.max(0.3, Math.min(1.5, Number(op.gain) || 1)) };
     automate(Object.fromEntries(Object.entries(home).map(([k, v]) => [k, [[until, v]]])));
     if (follow) { clearInterval(follow.timer); follow.timer = null; }
+    // Home is its own tempo, or (the set's tempo carried on) a rate near it.
+    const to = Math.max(0.94, Math.min(1.06, Number(op.rate) || 1));
     const from = s.el.playbackRate, start = wall(), span = until - start;
     const glide = setInterval(() => {
       const t = Math.min(1, (wall() - start) / span);
       const f = op.ease ? t * t * (3 - 2 * t) : t;
-      s.el.playbackRate = from + (1 - from) * f;
-      if (t >= 1) s.el.playbackRate = 1;
+      s.el.playbackRate = from + (to - from) * f;
+      if (t >= 1) s.el.playbackRate = to;
       if (t >= 1) clearInterval(glide);
     }, 200);
     return { ok: true };
