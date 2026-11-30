@@ -5001,7 +5001,10 @@ def deck_stream_route(sink, back=None):
     silent output; with back, return it all to that output."""
     target = back or sink
     index = next((s.get("index") for s in pactl_json("list", "sinks") if s.get("name") == target), None)
+    cueing = (read_json(DECK_CUE, {}) or {}).get("stream")
     for item in pactl_json("list", "sink-inputs"):
+        if item.get("index") == cueing:
+            continue            # listening ahead in headphones: never the room's
         props = item.get("properties") or {}
         app = f"{props.get('application.process.binary', '')} {props.get('application.name', '')}".lower()
         if any(name in app for name in DECK_STREAM_APPS) and item.get("sink") != index:
@@ -5556,13 +5559,18 @@ def mix_plan(a, b, length_a, offset_a, offset_b, beat_a=None, beat_b=None, style
             if not option:
                 continue
             shaped = offset_a + round((a["out"] - offset_a) / eight) * eight - option[4]
-            if length_a * 0.4 <= shaped <= option[6] and (notbefore is None or shaped >= notbefore):
+            early = 0 if a.get("outPicked") else length_a * 0.4      # a takeover you chose can be anywhere
+            if early <= shaped <= option[6] and (notbefore is None or shaped >= notbefore):
                 picked = option[:5] + [shaped, option[6]]
                 break
     bars, seconds, lanes_a, lanes_b, swap, start, _ = picked
     enter = seconds if style == "cut" else 0
     entry = offset_b
-    if soonest is None and b.get("land") and start + swap < length_a:
+    if b.get("entryAt") is not None:
+        # Where you chose the new song to come in from: on its nearest 8-bar phrase.
+        phrase_b = 8 * 4 * beat_b
+        entry = offset_b + max(0, round((b["entryAt"] - offset_b) / phrase_b)) * phrase_b
+    elif soonest is None and b.get("land") and start + swap < length_a:
         # The new song's lift on the takeover: into its intro by whole phrases.
         phrase_b = 8 * 4 * beat_b
         k = math.floor((b["land"] - (swap - enter) * rate - offset_b) / phrase_b + 0.25)
@@ -6140,12 +6148,175 @@ MIX_LEAD_MOST = 300            # ...or earlier, for an outro that starts early, 
 MIX_STUCK = 300                # a mix not done by then is forgotten
 
 
-def deck_mix_song(song, details=None):
-    """A song as the mixer needs it: its tempo, key and length from the details."""
+def deck_mix_song(song, details=None, points=None):
+    """A song as the mixer needs it: its tempo, key and length from the
+    details. points: the mix you prepared into the next song, {out, entry}:
+    out is where in this song the next takes over, entry where the next
+    comes in from."""
     details = details if details is not None else deck_details_read()
     known = details.get(deck_song_key(song), {})
-    return {**song, **{k: known[k] for k in ("bpm", "key", "length") if known.get(k)},
-            **{k: v for k, v in mix_points(known, song.get("uid", "")).items() if v}}
+    out = {**song, **{k: known[k] for k in ("bpm", "key", "length") if known.get(k)},
+           **{k: v for k, v in mix_points(known, song.get("uid", "")).items() if v}}
+    if points and points.get("out") is not None:
+        out.update(out=points["out"], outPicked=True)
+    if points and points.get("entry") is not None:
+        out["entryAt"] = points["entry"]
+    return out
+
+
+# ---- Preparing the next mix by hand: where in the playing song the next one
+# takes over, and where the next one comes in from, each snapped to a phrase
+# (8 bars) on the song's beat; and listening ahead in headphones: the next
+# song plays on the other deck, its sound moved to another output (Chrome
+# gives each playing window a sound stream of its own), so only you hear it.
+
+DECK_CUE = STATE.parent / "deck-cue.json"
+
+
+def mix_song_grid(song):
+    """(first beat, seconds per beat) for a song: the grid remembered, else its tempo from its first second."""
+    kept = mix_grid_kept(song)
+    if kept:
+        return kept["offset"], kept["period"]
+    return 0.0, 60 / (song.get("bpm") or 120)
+
+
+def mix_snap(song, seconds, bars=8):
+    first, beat = mix_song_grid(song)
+    phrase = bars * 4 * beat
+    return round(first + max(0, round((seconds - first) / phrase)) * phrase, 3)
+
+
+def deck_mix_points_set(uid, which, value):
+    """deck mixes point <uid> out|entry <seconds|auto>: where the next song
+    (uid, next in the set) takes over in the playing one, or comes in from."""
+    deck = deck_read()
+    b = next((x for x in deck["set"] if x["uid"] == uid), None)
+    if b is None or which not in {"out", "entry"} or not (value == "auto" or re.fullmatch(r"\d{1,4}(\.\d+)?", value)):
+        sys.exit("Usage: afterlight deck mixes point <uid> out|entry <seconds|auto>")
+    details = deck_details_read()
+    song = deck_mix_song(deck["now"] if which == "out" and deck.get("now") else b, details)
+    at = None if value == "auto" else mix_snap(song, float(value))
+    def put(d):
+        points = {k: v for k, v in (d.get("mixPoints") or {}).items() if any(x["uid"] == k for x in d["set"])}
+        mine = {**points.get(uid, {}), which: at}
+        points[uid] = {k: v for k, v in mine.items() if v is not None}
+        if not points[uid]:
+            points.pop(uid)
+        d["mixPoints"] = points
+    deck_update(put)
+    print(json.dumps({"at": at}))
+
+
+def deck_mix_editor(uid):
+    """What the Prepare panel draws: both songs' shapes, beats and lengths,
+    the points chosen (or the Deck's own), and where you can listen."""
+    deck = deck_with_details(deck_read())
+    a, b = deck.get("now"), next((x for x in deck["set"] if x["uid"] == uid), None)
+    if not a or not b:
+        return {}
+    details = deck_details_read()
+    points = (deck.get("mixPoints") or {}).get(uid) or {}
+    def side(song, picked):
+        known = details.get(deck_song_key(song), {})
+        first, beat = mix_song_grid(deck_mix_song(song, details))
+        return {"uid": song["uid"], "title": song.get("title", ""), "artist": song.get("artist", ""), "thumb": song.get("thumb", ""),
+                "length": known.get("length") or song.get("length") or 0, "env": known.get("env") or [],
+                "first": round(first, 3), "beat": round(beat, 5), "picked": picked,
+                "lift": known.get("lift"), "outro": known.get("outro"), "turns": known.get("turns") or []}
+    # The Deck's own plan for it (what Auto means here): where the takeover
+    # and the entry would be, from the beats known so far.
+    style, bars, _ = deck_mix_choice(deck, uid)
+    song_a, song_b = deck_mix_song(a, details, {"out": points.get("out")}), deck_mix_song(b, details, {"entry": points.get("entry")})
+    (fa, ba), (fb, bb) = mix_song_grid(song_a), mix_song_grid(song_b)
+    plan = mix_plan(song_a, song_b, song_a.get("length") or 0, fa, fb, ba, bb, style=style, bars=bars) or {}
+    outs = [o for o in audio_outputs()["outputs"] if o["connected"] and not o["default"]]
+    cue = read_json(DECK_CUE, {}) or {}
+    return {"a": side(a, points.get("out")), "b": side(b, points.get("entry")),
+            "plan": {"takeover": round(plan["start"] + plan["swap"], 2) if plan else None, "start": plan.get("start"),
+                     "entry": plan.get("entry"), "seconds": plan.get("seconds"), "swap": plan.get("swap"),
+                     "style": plan.get("style"), "bars": plan.get("bars")},
+            "outs": [{"name": o["name"], "label": o["label"], "kind": o["kind"]} for o in outs],
+            "cueOut": deck.get("cueOut") or "", "cue": cue if cue.get("uid") == uid else None}
+
+
+def cue_sink(deck):
+    """Where listening ahead goes: the output you chose, else the first one
+    that isn't what everyone hears (headphones, a Bluetooth pair)."""
+    outs = [o for o in audio_outputs()["outputs"] if o["connected"] and not o["default"]]
+    chosen = next((o for o in outs if o["name"] == deck.get("cueOut")), None)
+    return chosen or (outs[0] if outs else None)
+
+
+def chrome_streams():
+    """Chrome's sound streams: {index: playing (not corked)}."""
+    out = {}
+    for item in pactl_json("list", "sink-inputs"):
+        props = item.get("properties") or {}
+        app = f"{props.get('application.process.binary', '')} {props.get('application.name', '')}".lower()
+        if "chrome" in app:
+            out[item["index"]] = not item.get("corked")
+    return out
+
+
+def cue_play(uid, seconds):
+    """Listen ahead: the next song (uid) from seconds, in headphones only."""
+    deck = deck_read()
+    song = next((x for x in deck["set"] if x["uid"] == uid), None)
+    if not song or song.get("service") != "beatport":
+        sys.exit("Only a Beatport song next in the set can be listened to ahead.")
+    if deck_mixing(deck):
+        toast("A mix is on its way", "Listen ahead once it's done", glyph="󰋋")
+        sys.exit("A mix is under way.")
+    sink = cue_sink(deck)
+    if not sink:
+        toast("Plug in headphones to listen ahead", "Or connect a Bluetooth pair: the room keeps hearing the playing song",
+              glyph="󰋋")
+        sys.exit("No second output to listen on.")
+    cue_stop(quiet=True)
+    live = deck.get("mixDeck") or "a"
+    idle = mix_other(live)
+    before = chrome_streams()
+    url = beatport_track_url(song)
+    loaded = beatport_bridge({"type": "deck", "deck": idle, "url": url + "#baseline-quiet"}, timeout=40) or {}
+    if not loaded.get("ok") or not mix_press_play(idle, song.get("length") or 0):
+        toast("Couldn't load it to listen", song.get("title", ""), glyph="󰋋")
+        sys.exit("Couldn't start the song on the other deck.")
+    mix_op(idle, {"type": "automate", "lanes": {"gain": [[round(time.time() * 1000), 0]]}})   # silent until it's moved
+    mix_op(idle, {"type": "cue", "time": max(0.0, float(seconds)), "rate": 1}, timeout=10)
+    mix_op(idle, {"type": "play"})
+    found = None
+    for _ in range(20):
+        time.sleep(0.25)
+        now = chrome_streams()
+        fresh = [i for i, on in now.items() if on and (i not in before or not before[i])]
+        if len(fresh) == 1:
+            found = fresh[0]
+            break
+    if found is None:
+        mix_op(idle, {"type": "pause"})
+        toast("Couldn't listen ahead", "Chrome didn't give the other deck a sound of its own", glyph="󰋋")
+        sys.exit("Couldn't find the other deck's sound.")
+    subprocess.run(["pactl", "move-sink-input", str(found), sink["name"]], capture_output=True, timeout=4)
+    write_atomic(DECK_CUE, json.dumps({"uid": uid, "deck": idle, "stream": found, "sink": sink["name"],
+                                        "from": float(seconds), "at": time.time()}) + "\n")
+    mix_op(idle, {"type": "automate", "lanes": {"gain": [[round(time.time() * 1000) + 300, 1]]}})
+    toast("Listening ahead", f"{song.get('title', '')} in {sink['label']}", art=song.get("thumb", ""), glyph="󰋋")
+
+
+def cue_stop(quiet=False):
+    """Stop listening ahead: the other deck quiet and paused, its sound back
+    with everyone's (silent), ready for the mix."""
+    cue = read_json(DECK_CUE, {}) or {}
+    if not cue.get("deck"):
+        return
+    mix_op(cue["deck"], {"type": "automate", "lanes": {"gain": [[round(time.time() * 1000) + 150, 0]]}})
+    time.sleep(0.2)
+    mix_op(cue["deck"], {"type": "pause"})
+    default = subprocess.run(["pactl", "get-default-sink"], capture_output=True, text=True, timeout=4).stdout.strip()
+    if cue.get("stream") is not None and default:
+        subprocess.run(["pactl", "move-sink-input", str(cue["stream"]), default], capture_output=True, timeout=4)
+    DECK_CUE.unlink(missing_ok=True)
 
 
 # ---- How a mix went, by your word: 👍 or 👎 on a song that was mixed in.
@@ -6746,8 +6917,10 @@ def deck_mix_run_locked():
     if not a or not b or now.get("from") != a["uid"] or now.get("to") != b["uid"] or now.get("stage") != "cueing":
         return      # (a second runner, started while the first still had the decks, finds its mix already had its go)
     details = deck_details_read()
-    a, b = deck_mix_song(a, details), deck_mix_song(b, details)
+    points = (deck.get("mixPoints") or {}).get(b["uid"]) or {}
+    a, b = deck_mix_song(a, details, {"out": points.get("out")}), deck_mix_song(b, details, {"entry": points.get("entry")})
     live = deck.get("mixDeck") or "a"
+    cue_stop()              # listening ahead uses the other deck: the mix needs it now
     mark = lambda **fields: deck_update(lambda d: d["mixNow"].update(fields)
                                         if (d.get("mixNow") or {}).get("from") == a["uid"] else None)
     route = (lambda: deck_stream_route(DECK_STREAM_SINK)) if deck_where_room(deck) else None
@@ -10022,6 +10195,16 @@ def deck_command(settings, args):
         deck_reset()
     elif action == "heal":
         deck_heal()
+    elif action == "mixes" and len(args) == 5 and args[1] == "point":
+        deck_mix_points_set(args[2], args[3], args[4])
+    elif action == "prepare" and len(args) == 2:
+        print(json.dumps(deck_mix_editor(args[1])))
+    elif action == "cue" and len(args) == 3 and re.fullmatch(r"\d{1,4}(\.\d+)?", args[2]):
+        cue_play(args[1], args[2])
+    elif action == "cue" and args[1:] == ["stop"]:
+        cue_stop()
+    elif action == "cue" and len(args) == 3 and args[1] == "out":
+        deck_update(lambda d: d.update(cueOut=args[2]))
     elif action == "rate-mix" and len(args) == 3:
         deck_rate_mix(args[1], args[2])
     elif action == "tracklist":

@@ -822,6 +822,24 @@ Item {
     { key: "energy", glyph: "󱐋", label: strings.t("deck.shapeEnergy") }
   ]
   property bool playedOpen: false
+  // Preparing the next mix by hand (the song it's into), and what the panel draws.
+  property string prepUid: ""
+  property var prep: null
+  readonly property bool prepOpen: prepUid !== ""
+  readonly property bool cueing: !!(prep && prep.cue)
+  function prepare(uid) { prepUid = uid; prep = null; prepReader.running = true }
+  function prepClose() { if (cueing) run(["deck", "cue", "stop"]); prepUid = "" }
+  function prepRun(args) { run(args); prepAgain.restart() }
+  Process {
+    id: prepReader
+    command: [root.tool, "deck", "prepare", root.prepUid]
+    stdout: StdioCollector {
+      onStreamFinished: { try { const got = JSON.parse(text); if (got && got.a) root.prep = got; else root.prepUid = "" } catch (error) {} }
+    }
+  }
+  Timer { id: prepAgain; interval: 1500; onTriggered: if (root.prepOpen) prepReader.running = true }
+  // While listening ahead, the panel follows where it's got to.
+  Timer { interval: 4000; repeat: true; running: root.prepOpen && root.cueing; onTriggered: prepReader.running = true }
   // ---- the agents: who answers the Deck's questions (one per tier), and
   // who's at work right now, for the waveform in the header.
   property bool agentsOpen: false
@@ -3937,6 +3955,21 @@ Item {
                         x: 8; width: 4; height: 4; radius: 2
                         color: seam.tone
                       }
+                      // The next mix: prepare it by hand (where, from where, listen ahead).
+                      Label {
+                        visible: slot.index === 0 && !seam.live && !root.locked && root.now && root.now.service === "beatport"
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.left: parent.right
+                        anchors.leftMargin: 10
+                        text: "󰋋  " + strings.t("deck.prepare")
+                        font.family: "Iosevka Nerd Font Propo"
+                        font.pixelSize: 10
+                        font.letterSpacing: 1.2
+                        color: root.teal
+                        opacity: prepHover.hovered ? 1 : 0.6
+                        HoverHandler { id: prepHover; cursorShape: Qt.PointingHandCursor; onHoveredChanged: root.hint(parent, strings.t("deck.prepareTip"), hovered) }
+                        TapHandler { onTapped: root.prepare(slot.uid) }
+                      }
                       Label {
                         id: seamText
                         anchors.centerIn: parent
@@ -5952,6 +5985,129 @@ Item {
         }
       }
 
+      // ---- preparing the next mix: two songs' shapes, where it goes, listen ahead
+      Rectangle {
+        id: prepView
+        anchors.fill: parent
+        z: 60
+        visible: opacity > 0
+        opacity: root.prepOpen ? 1 : 0
+        Behavior on opacity { NumberAnimation { duration: Style.duration(root.prepOpen ? 180 : 120); easing.type: Easing.OutCubic } }
+        color: Util.alpha(root.ground, 0.72)
+        TapHandler { onTapped: root.prepClose() }
+        Rectangle {
+          id: prepCard
+          anchors.centerIn: parent
+          width: Math.min(parent.width - 80, 980)
+          height: prepCol.implicitHeight + 40
+          scale: root.prepOpen ? 1 : 0.97
+          Behavior on scale { NumberAnimation { duration: Style.duration(180); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut } }
+          radius: Style.cornerRadius > 0 ? 12 : 0
+          color: Qt.tint(root.ground, Util.alpha(root.ink, 0.04))
+          border.width: 1
+          border.color: Util.alpha(root.teal, 0.45)
+          TapHandler {}            // taps inside stay inside
+          readonly property var p: root.prep
+          ColumnLayout {
+            id: prepCol
+            anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
+            anchors.margins: 20
+            spacing: 14
+            RowLayout {
+              Layout.fillWidth: true
+              Label { text: "󰋋"; font.family: "Iosevka Nerd Font Propo"; color: root.teal; font.pixelSize: 18 }
+              ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 2
+                Label { text: strings.t("deck.prepareTitle").toUpperCase(); font.pixelSize: Style.font.caption; font.letterSpacing: 2; color: root.amber }
+                Label {
+                  Layout.fillWidth: true
+                  text: prepCard.p ? prepCard.p.a.title + "  →  " + prepCard.p.b.title : strings.t("deck.prepareLoading")
+                  font.bold: true; elide: Text.ElideRight
+                }
+              }
+              ActionButton { caps: false; quiet: true; icon: "󰁯"; text: strings.t("deck.prepareAuto"); tone: root.teal
+                             visible: !!prepCard.p && (prepCard.p.a.picked !== null && prepCard.p.a.picked !== undefined
+                                                       || prepCard.p.b.picked !== null && prepCard.p.b.picked !== undefined)
+                             onClicked: { root.prepRun(["deck", "mixes", "point", root.prepUid, "out", "auto"]); root.prepRun(["deck", "mixes", "point", root.prepUid, "entry", "auto"]) } }
+              Label {
+                text: "󰅖"; font.family: "Iosevka Nerd Font Propo"; opacity: prepX.hovered ? 1 : 0.6
+                HoverHandler { id: prepX; cursorShape: Qt.PointingHandCursor }
+                TapHandler { onTapped: root.prepClose() }
+              }
+            }
+            MixLane {
+              Layout.fillWidth: true
+              side: prepCard.p ? prepCard.p.a : null
+              plan: prepCard.p ? prepCard.p.plan : null
+              playing: true
+              tone: root.amber
+              label: strings.t("deck.prepareOut")
+              marker: prepCard.p ? (prepCard.p.a.picked !== undefined && prepCard.p.a.picked !== null ? prepCard.p.a.picked : prepCard.p.plan.takeover) : 0
+              picked: !!prepCard.p && prepCard.p.a.picked !== undefined && prepCard.p.a.picked !== null
+              onChosen: function(at) { root.prepRun(["deck", "mixes", "point", root.prepUid, "out", at.toFixed(2)]) }
+            }
+            MixLane {
+              Layout.fillWidth: true
+              side: prepCard.p ? prepCard.p.b : null
+              plan: prepCard.p ? prepCard.p.plan : null
+              tone: root.teal
+              label: strings.t("deck.prepareIn")
+              marker: prepCard.p ? (prepCard.p.b.picked !== undefined && prepCard.p.b.picked !== null ? prepCard.p.b.picked : (prepCard.p.plan.entry || 0)) : 0
+              picked: !!prepCard.p && prepCard.p.b.picked !== undefined && prepCard.p.b.picked !== null
+              cueFrom: root.cueing ? prepCard.p.cue.from : -1
+              cueAt: root.cueing ? prepCard.p.cue.at : 0
+              onChosen: function(at) {
+                root.prepRun(["deck", "mixes", "point", root.prepUid, "entry", at.toFixed(2)])
+                if (root.cueing) root.prepRun(["deck", "cue", root.prepUid, at.toFixed(2)])
+              }
+            }
+            // Listen ahead: in headphones only, from where it comes in.
+            RowLayout {
+              Layout.fillWidth: true
+              spacing: 14
+              ActionButton { caps: false
+                icon: root.cueing ? "󰓛" : "󰋋"
+                text: root.cueing ? strings.t("deck.cueStop") : strings.t("deck.cueListen")
+                tone: root.cueing ? root.amber : root.teal
+                enabled: !!prepCard.p && prepCard.p.outs.length > 0
+                onClicked: {
+                  if (root.cueing) root.prepRun(["deck", "cue", "stop"])
+                  else {
+                    const b = prepCard.p.b
+                    root.prepRun(["deck", "cue", root.prepUid, String((b.picked !== undefined && b.picked !== null ? b.picked : prepCard.p.plan.entry || 0).toFixed(2))])
+                  }
+                }
+              }
+              Label {
+                Layout.fillWidth: true
+                readonly property var outs: prepCard.p ? prepCard.p.outs : []
+                readonly property var current: outs.find(o => o.name === (prepCard.p ? prepCard.p.cueOut : "")) || outs[0] || null
+                text: !prepCard.p ? "" : !current ? strings.t("deck.cueNone")
+                      : strings.t("deck.cueIn").arg(current.label) + (outs.length > 1 ? "  ·  " + strings.t("deck.cueSwitch") : "")
+                font.pixelSize: Style.font.caption
+                opacity: 0.65
+                wrapMode: Text.WordWrap
+                HoverHandler { cursorShape: parent.outs.length > 1 ? Qt.PointingHandCursor : Qt.ArrowCursor }
+                TapHandler {
+                  onTapped: {
+                    const outs = parent.outs
+                    if (outs.length < 2) return
+                    const at = outs.indexOf(parent.current)
+                    root.prepRun(["deck", "cue", "out", outs[(at + 1) % outs.length].name])
+                  }
+                }
+              }
+              Label {
+                text: strings.t("deck.prepareSnap")
+                font.pixelSize: Style.font.caption
+                opacity: 0.45
+              }
+            }
+          }
+        }
+      }
+
       // ---- the tooltip
       Rectangle {
         z: 1000
@@ -6318,6 +6474,131 @@ Item {
   // A room: tap to play the Deck there, drop a song on it to play it there.
   // In the capsule it has its own volume and can be dragged out; outside, it
   // can be dragged in (or + on hover).
+  // One song in the Prepare panel: its shape, its phrases, where the mix goes
+  // in it (drag the marker; it snaps to the 8-bar phrase), and its sections.
+  component MixLane: ColumnLayout {
+    id: lane
+    property var side: null
+    property var plan: null
+    property bool playing: false          // the playing song (the takeover is in it)
+    property color tone: root.teal
+    property string label: ""
+    property real marker: 0
+    property bool picked: false
+    property real cueFrom: -1             // listening ahead from here (seconds), at cueAt (s since epoch)
+    property real cueAt: 0
+    property real dragAt: -1
+    signal chosen(real at)
+    readonly property real length: side ? side.length || 1 : 1
+    readonly property real phrase: side ? 8 * 4 * side.beat : 15
+    function snap(t) { if (!side) return t; return Math.max(0, side.first + Math.max(0, Math.round((t - side.first) / phrase)) * phrase) }
+    function clock(t) { const m = Math.floor(t / 60), s = Math.floor(t % 60); return m + ":" + (s < 10 ? "0" : "") + s }
+    readonly property real shown: dragAt >= 0 ? dragAt : marker
+    // The mix's span in this song: before the takeover in the old one, from the entry in the new one.
+    readonly property real spanFrom: !plan || !plan.seconds ? shown : playing ? shown - (plan.swap || plan.seconds / 2) : shown
+    readonly property real spanTo: !plan || !plan.seconds ? shown : playing ? shown + (plan.seconds - (plan.swap || plan.seconds / 2)) : shown + plan.seconds
+    spacing: 6
+    RowLayout {
+      Layout.fillWidth: true
+      Cover { url: lane.side ? lane.side.thumb || "" : ""; size: 22; radius: 4 }
+      Label { text: lane.label.toUpperCase(); font.pixelSize: Style.font.caption; font.letterSpacing: 2; color: lane.tone }
+      Label { Layout.fillWidth: true; text: lane.side ? lane.side.title + "  ·  " + lane.side.artist : ""; font.pixelSize: Style.font.caption; opacity: 0.6; elide: Text.ElideRight }
+      Label {
+        text: lane.clock(lane.shown) + (lane.picked || lane.dragAt >= 0 ? "" : "  ·  " + strings.t("deck.mixAuto"))
+        font.pixelSize: Style.font.caption; color: lane.tone
+      }
+    }
+    Item {
+      id: waveBox
+      Layout.fillWidth: true
+      implicitHeight: 74
+      Rectangle { anchors.fill: parent; radius: 6; color: Util.alpha(root.ink, 0.03); border.width: 1; border.color: Util.alpha(root.ink, 0.08) }
+      // The mix's span.
+      Rectangle {
+        x: Math.max(0, lane.spanFrom / lane.length * waveBox.width)
+        width: Math.max(2, (Math.min(lane.length, lane.spanTo) - Math.max(0, lane.spanFrom)) / lane.length * waveBox.width)
+        height: parent.height
+        color: Util.alpha(lane.tone, 0.12)
+        radius: 4
+      }
+      Canvas {
+        id: laneWave
+        anchors.fill: parent
+        anchors.margins: 4
+        property var env: lane.side ? lane.side.env || [] : []
+        onEnvChanged: requestPaint()
+        onWidthChanged: requestPaint()
+        onPaint: {
+          const ctx = getContext("2d")
+          ctx.reset()
+          const e = env, n = e.length
+          if (!n) return
+          const mid = height / 2, w = width / n
+          ctx.fillStyle = Qt.rgba(lane.tone.r, lane.tone.g, lane.tone.b, 0.55)
+          for (let i = 0; i < n; i++) {
+            const h = Math.max(1, e[i] * (height - 4))
+            ctx.fillRect(i * w, mid - h / 2, Math.max(1, w - 0.5), h)
+          }
+        }
+      }
+      // Phrases: a faint line every 8 bars.
+      Repeater {
+        model: lane.side && lane.phrase > 1 ? Math.floor((lane.length - lane.side.first) / lane.phrase) + 1 : 0
+        delegate: Rectangle {
+          required property int index
+          x: (lane.side.first + index * lane.phrase) / lane.length * waveBox.width
+          width: 1; height: waveBox.height
+          color: Util.alpha(root.ink, index % 2 === 0 ? 0.12 : 0.05)
+        }
+      }
+      // Its sections: where the beat lifts, where the outro starts, the breakdowns.
+      Repeater {
+        model: lane.side ? [{ at: lane.side.lift, name: strings.t("deck.prepareLift") }, { at: lane.side.outro, name: strings.t("deck.prepareOutro") }]
+                           .concat((lane.side.turns || []).map(t => ({ at: t, name: strings.t("deck.prepareTurn") }))).filter(x => x.at) : []
+        delegate: Item {
+          required property var modelData
+          x: modelData.at / lane.length * waveBox.width
+          height: waveBox.height
+          Rectangle { width: 1; height: parent.height; color: Util.alpha(root.ink, 0.35) }
+          Label { x: 3; y: 2; text: modelData.name; font.pixelSize: Style.font.caption - 3; opacity: 0.6 }
+        }
+      }
+      // Listening ahead: where it's got to.
+      Rectangle {
+        id: cueHead
+        visible: lane.cueFrom >= 0
+        property real now: Date.now() / 1000
+        Timer { interval: 250; repeat: true; running: cueHead.visible; onTriggered: cueHead.now = Date.now() / 1000 }
+        x: Math.min(waveBox.width, (lane.cueFrom + Math.max(0, now - lane.cueAt)) / lane.length * waveBox.width)
+        width: 2; height: waveBox.height
+        color: root.ink
+      }
+      // The marker: drag it, or tap where you want it.
+      Rectangle {
+        x: lane.shown / lane.length * waveBox.width - 1
+        width: 3; height: waveBox.height
+        color: lane.tone
+        Rectangle {
+          anchors.horizontalCenter: parent.horizontalCenter
+          y: -4
+          width: 12; height: 12; radius: 6
+          color: lane.tone
+          border.width: 2; border.color: root.ground
+        }
+      }
+      MouseArea {
+        anchors.fill: parent
+        cursorShape: Qt.PointingHandCursor
+        preventStealing: true
+        function at(x) { return lane.snap(Math.max(0, Math.min(1, x / width)) * lane.length) }
+        onPressed: function(mouse) { lane.dragAt = at(mouse.x) }
+        onPositionChanged: function(mouse) { if (pressed) lane.dragAt = at(mouse.x) }
+        onReleased: { lane.chosen(lane.dragAt); settleLane.restart() }
+      }
+      Timer { id: settleLane; interval: 2500; onTriggered: lane.dragAt = -1 }
+    }
+  }
+
   // 👍 / 👎 on how a song was mixed in: tap again to take it back.
   component MixThumbs: Row {
     id: thumbs

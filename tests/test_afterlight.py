@@ -3740,3 +3740,23 @@ class MixRatingTests(TempCase):
         text = al.deck_tracklist(al.deck_read())
         self.assertIn("Raffa - Famax", text.splitlines()[0])
         self.assertIn("Hugel - Tra Tra  (bass swap, 16 bars, 👍)", text.splitlines()[1])
+
+
+class MixPointTests(TempCase):
+    def test_an_entry_you_chose_lands_on_the_nearest_phrase(self):
+        a, b = {"bpm": 120, "uid": "a"}, {"bpm": 120, "uid": "b", "entryAt": 70}
+        plan = al.mix_plan(a, b, 360, 0.0, 0.5, beat_a=0.5, beat_b=0.5, style="swap", bars=16)
+        self.assertAlmostEqual(plan["entry"], 0.5 + 4 * 16, places=3)     # 8-bar phrases of 16 s from 0.5: 64.5
+
+    def test_a_takeover_you_chose_can_be_early_in_the_song(self):
+        a = {"bpm": 120, "uid": "a", "out": 96, "outPicked": True}
+        plan = al.mix_plan(a, {"bpm": 120, "uid": "b"}, 360, 0.0, 0.0, beat_a=0.5, beat_b=0.5, style="swap", bars=16)
+        self.assertAlmostEqual(plan["start"] + plan["swap"], 96, places=3)
+        unpicked = al.mix_plan({**a, "outPicked": False}, {"bpm": 120, "uid": "b"}, 360, 0.0, 0.0, beat_a=0.5, beat_b=0.5,
+                               style="swap", bars=16)
+        self.assertNotAlmostEqual(unpicked["start"] + unpicked["swap"], 96, places=1)
+
+    def test_snapping_follows_the_songs_beat(self):
+        with mock.patch.object(al, "mix_grid_kept", return_value={"offset": 0.25, "period": 0.5}):
+            self.assertEqual(al.mix_snap({"bpm": 120}, 40), 32.25)
+            self.assertEqual(al.mix_snap({"bpm": 120}, 41), 48.25)
