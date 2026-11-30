@@ -563,6 +563,7 @@
   "deck.btPlaying": "Playing here",
   "deck.btUse": "Play here",
   "deck.btAdd": "Add",
+  "deck.btTip": "Bluetooth speakers: add one, or play through one you've added",
   "deck.btNearby": "Nearby",
   "deck.btAgain": "Look again",
   "deck.btHint": "Looking for speakers in pairing mode. For an Echo, say \"Alexa, pair Bluetooth\".",

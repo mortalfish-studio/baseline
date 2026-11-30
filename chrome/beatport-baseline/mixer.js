@@ -353,7 +353,8 @@
   }
 
   // Back to plain playing: EQ flat, filters open, full level, and the tempo
-  // eased home over `seconds` (keylocked).
+  // eased home over `seconds` (keylocked): in a straight line, or with
+  // `ease` on an S-curve, so neither its start nor its end is heard.
   function reset(op) {
     if (!strip) return { ok: true };
     const s = strip;
@@ -363,9 +364,11 @@
     if (follow) { clearInterval(follow.timer); follow.timer = null; }
     const from = s.el.playbackRate, start = wall(), span = until - start;
     const glide = setInterval(() => {
-      const f = Math.min(1, (wall() - start) / span);
+      const t = Math.min(1, (wall() - start) / span);
+      const f = op.ease ? t * t * (3 - 2 * t) : t;
       s.el.playbackRate = from + (1 - from) * f;
-      if (f >= 1) clearInterval(glide);
+      if (t >= 1) s.el.playbackRate = 1;
+      if (t >= 1) clearInterval(glide);
     }, 200);
     return { ok: true };
   }

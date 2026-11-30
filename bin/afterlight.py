@@ -3303,9 +3303,14 @@ def addon_version():
     return str(reply.get("version") or "")
 
 
-def addon_reload():
+def addon_reload(force=False):
     """Ask the add-on to reload itself, so a pulled update takes; True when
-    it's then on the repo's version."""
+    it's then on the repo's version. Not while the Deck plays a Beatport
+    song (unless forced): a reload closes the Deck's second window and
+    forgets the mix under way, so it waits for a quiet moment."""
+    deck = read_json(DECK, {}) if not force else {}
+    if isinstance(deck, dict) and deck.get("playing") and (deck.get("now") or {}).get("service") == "beatport":
+        return False
     if not (beatport_bridge({"type": "reload"}, timeout=2) or {}).get("ok"):
         return False
     for _ in range(20):
@@ -6053,13 +6058,32 @@ def deck_mix_cue(a, b, live, idle, url_b, say, route=None, wanted=lambda: True, 
 
 def deck_mix_finish(plan, live_before):
     """After a mix: the old deck stops and goes back to plain, the new one
-    eases its tempo home."""
+    eases its tempo home (mix_home_seconds)."""
     mix_op(live_before, {"type": "pause"})
     if plan.get("style") == "cut":
         time.sleep(3)                       # the echo rings on after the old song's gone
     mix_op(live_before, {"type": "reset"})
-    mix_op(plan["live"], {"type": "reset", "seconds": 32 * 4 * plan["beat"], "gain": plan.get("trimB", 1)})
+    mix_op(plan["live"], {"type": "reset", "seconds": mix_home_seconds(plan), "ease": True, "gain": plan.get("trimB", 1)})
     beatport_bridge({"type": "mixing", "seconds": 0})
+
+
+MIX_HOME_BARS = 64             # the new song's tempo eases back to its own over about this many bars
+MIX_HOME_LEAST = 16            # ...and never faster than this
+MIX_HOME_CLEAR = 20            # seconds: and is home this long before the next mix starts listening
+
+
+def mix_home_seconds(plan):
+    """How long the new song takes to ease back to its own tempo after a
+    mix: about two minutes, on a gentle S-curve (no step at either end), and
+    done before the next mix hears it (a song still easing would sound a
+    tempo it isn't at), so sooner in a short song."""
+    bar = 4 * plan["beat"]
+    seconds = MIX_HOME_BARS * bar
+    media = next((m for m in mix_op(plan["live"], {"type": "state"}, timeout=4).get("media", []) if not m.get("paused")), {})
+    left = (media.get("duration") or 0) - (media.get("time") or 0)
+    if 0 < left < 24 * 3600:
+        seconds = min(seconds, left - MIX_LEAD - MIX_HOME_CLEAR)
+    return round(max(MIX_HOME_LEAST * bar, seconds), 1)
 
 
 # ---- The Deck mixing its set: about two and a half minutes before a
@@ -12925,7 +12949,7 @@ def main(argv):
                 print(json.dumps({"voices": [v[0] for v in voices_ready()], "using": deck_voice_name(deck_read())}))
         elif command == "addon" and args[:1] in (["version"], ["reload"]):
             if args[0] == "reload":
-                print("reloaded" if addon_reload() else "couldn't: press ↻ on the add-on in chrome://extensions")
+                print("reloaded" if addon_reload(force=True) else "couldn't: press ↻ on the add-on in chrome://extensions")
             else:
                 print(json.dumps({"running": addon_version(), "repo": addon_wanted()}))
         elif command == "check":

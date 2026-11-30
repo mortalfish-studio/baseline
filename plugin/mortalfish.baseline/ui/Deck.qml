@@ -4243,13 +4243,6 @@ Item {
             Item { Layout.fillWidth: true }
             ActionButton { caps: false;
               quiet: true
-              icon: "󰂯"
-              text: strings.t("deck.bt")
-              tone: root.btOpen || root.btHere ? root.amber : root.teal
-              onClicked: root.btOpen = !root.btOpen
-            }
-            ActionButton { caps: false;
-              quiet: true
               visible: root.inSonos && root.otherRooms.some(r => !r.busy)
               icon: "󰇧"
               text: strings.t("deck.everywhere")
@@ -4261,9 +4254,9 @@ Item {
             id: strip
             Layout.fillWidth: true
             implicitHeight: 82
-            readonly property int count: 1 + (root.btList.length ? 1 : 0) + root.partyRooms.length + root.otherRooms.length
+            readonly property int count: 1 + (root.btActive ? 1 : 0) + root.partyRooms.length + root.otherRooms.length
             readonly property real tileWidth: Math.max(100, Math.min(176,
-              (width - 8 * (count - 1) - (root.inSonos ? 20 + 14 * Math.max(0, root.partyRooms.length - 1) : 0)) / Math.max(1, count)))
+              (width - 8 * (count - 1) - (root.btActive ? 0 : 68) - (root.inSonos ? 20 + 14 * Math.max(0, root.partyRooms.length - 1) : 0)) / Math.max(1, count)))
 
             // Dropping a room anywhere outside the capsule takes it out.
             DropArea {
@@ -4393,10 +4386,56 @@ Item {
                 }
               }
 
-              // Bluetooth, last and small: the speaker in use, or how many
-              // you've added. Tap for the card.
+              // Bluetooth, tucked in at the very end: a small button (with how
+              // many speakers you've added), or the speaker in use. Tap for the card.
+              Rectangle {
+                id: btButton
+                visible: !root.btActive
+                Layout.alignment: Qt.AlignBottom
+                implicitWidth: 60
+                implicitHeight: 58
+                radius: Style.cornerRadius > 0 ? 7 : 0
+                readonly property bool lit: root.btOpen || btButtonHover.hovered
+                color: Qt.tint(root.ground, Util.alpha(root.btOpen ? root.amber : root.teal, lit ? 0.12 : 0.04))
+                border.width: 1
+                border.color: root.btOpen ? Util.alpha(root.amber, 0.8) : Util.alpha(root.teal, lit ? 0.7 : 0.3)
+                Behavior on color { ColorAnimation { duration: Style.duration(160) } }
+                Behavior on border.color { ColorAnimation { duration: Style.duration(160) } }
+                Column {
+                  anchors.centerIn: parent
+                  spacing: 2
+                  Label {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    text: "󰂯"
+                    font.family: "Iosevka Nerd Font Propo"
+                    font.pixelSize: 20
+                    color: root.btOpen ? root.amber : root.teal
+                    scale: btButtonHover.hovered ? 1.08 : 1
+                    Behavior on scale { NumberAnimation { duration: Style.duration(140); easing.type: Easing.OutCubic } }
+                  }
+                  Label {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    text: strings.t("deck.bt")
+                    font.pixelSize: Style.font.caption - 2
+                    font.letterSpacing: 0.5
+                    color: root.btOpen ? root.amber : root.ink
+                    opacity: btButton.lit ? 0.9 : 0.55
+                  }
+                }
+                // How many speakers you've added.
+                Rectangle {
+                  visible: root.btList.length > 0
+                  anchors.right: parent.right; anchors.top: parent.top
+                  anchors.margins: 4
+                  width: 15; height: 15; radius: 8
+                  color: Util.alpha(root.teal, 0.25)
+                  Label { anchors.centerIn: parent; text: root.btList.length; font.pixelSize: Style.font.caption - 3; color: root.teal }
+                }
+                HoverHandler { id: btButtonHover; cursorShape: Qt.PointingHandCursor; onHoveredChanged: root.hint(btButton, strings.t("deck.btTip"), hovered) }
+                TapHandler { onTapped: root.btOpen = !root.btOpen }
+              }
               RoomTile {
-                visible: root.btList.length > 0
+                visible: !!root.btActive
                 Layout.alignment: Qt.AlignBottom
                 implicitWidth: Math.round(root.tileWidth * 0.8)
                 roomId: root.btActive ? root.btActive.id : "bt"
