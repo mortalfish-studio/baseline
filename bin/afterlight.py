@@ -11863,14 +11863,14 @@ def deck_laptop_out():
     if not pinned and current:
         write_atomic(AUDIO_PIN, current["name"] + "\n")      # where it plays now is where it stays
         pinned = current["name"]
-    keep = next((o for o in outputs if o["name"] == pinned and o["connected"]), None)
+    keep = next((o for o in outputs if o["name"] == pinned and o.get("connected", True)), None)
     if keep and current and current["name"] != keep["name"]:
         audio_use(keep["name"], pin=False)
         outputs = audio_outputs()["outputs"]
         current = next((o for o in outputs if o["default"]), None)
     if not current:
         return None
-    wired = [o for o in outputs if o["connected"] and o["kind"] != "bluetooth"]
+    wired = [o for o in outputs if o.get("connected", True) and o["kind"] != "bluetooth"]
     return {**{k: current[k] for k in ("kind", "label", "volume", "muted")},
             "choices": [{"name": o["name"], "label": o["label"], "kind": o["kind"], "on": o["default"]} for o in wired]
                        if len(wired) > 1 else []}

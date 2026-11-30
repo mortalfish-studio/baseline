@@ -57,7 +57,7 @@ _STATE = tempfile.TemporaryDirectory()
 def setUpModule():
     """No test ever touches the Deck's real files, or starts a lookup in the background."""
     here = Path(_STATE.name)
-    for name in ("DECK", "DECK_NOW", "DECK_LOCK", "DECK_RUN_LOCK", "DECK_UNDO", "DECK_DETAILS", "DECK_DETAILS_LOCK", "DECK_SETS", "ACCOUNTS", "MIX_RATINGS"):
+    for name in ("DECK", "DECK_NOW", "DECK_LOCK", "DECK_RUN_LOCK", "DECK_UNDO", "DECK_DETAILS", "DECK_DETAILS_LOCK", "DECK_SETS", "ACCOUNTS", "MIX_RATINGS", "AUDIO_PIN", "DECK_CUE"):
         mock.patch.object(al, name, here / name.lower()).start()
     mock.patch.object(al, "deck_details_soon", lambda deck: None).start()
     mock.patch.object(al, "accounts_soon", lambda: None).start()
@@ -3361,8 +3361,21 @@ class LaptopVolumeTest(unittest.TestCase):
     def test_state_says_what_the_laptop_plays_through(self):
         outs = {"outputs": [{"name": "a", "label": "Speaker", "kind": "speaker", "default": False, "volume": 50, "muted": False},
                             {"name": "b", "label": "Headphones", "kind": "headphones", "default": True, "volume": 35, "muted": False}]}
+        al.AUDIO_PIN.unlink(missing_ok=True)
         with mock.patch.object(al, "audio_outputs", return_value=outs):
-            self.assertEqual(al.deck_laptop_out(), {"kind": "headphones", "label": "Headphones", "volume": 35, "muted": False})
+            got = al.deck_laptop_out()
+        self.assertEqual({k: got[k] for k in ("kind", "label", "volume", "muted")},
+                         {"kind": "headphones", "label": "Headphones", "volume": 35, "muted": False})
+        self.assertEqual([c["label"] for c in got["choices"]], ["Speaker", "Headphones"])
+        self.assertEqual(al.AUDIO_PIN.read_text().strip(), "b")      # where it plays now is where it stays
+
+    def test_the_output_you_picked_is_kept_when_the_system_moves_it(self):
+        al.write_atomic(al.AUDIO_PIN, "a\n")
+        outs = {"outputs": [{"name": "a", "label": "Speaker", "kind": "speaker", "default": False, "volume": 50, "muted": False},
+                            {"name": "b", "label": "Headphones", "kind": "headphones", "default": True, "volume": 35, "muted": False}]}
+        with mock.patch.object(al, "audio_outputs", return_value=outs), mock.patch.object(al, "audio_use") as used:
+            al.deck_laptop_out()
+        used.assert_called_once_with("a", pin=False)
 
 
 class KeptGridTest(TempCase):
