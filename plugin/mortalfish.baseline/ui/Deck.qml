@@ -96,6 +96,15 @@ Item {
   property var pos: ({ time: 0, length: 0, playing: false })
   property real shownTime: 0
   readonly property var now: deck.now
+  // A service the set plays from that Chrome has been signed out of (Beatport
+  // signs itself back in; this is when it couldn't, or Apple Music / YouTube).
+  readonly property string signedOut: {
+    const acc = deck.accounts || {}
+    const songs = (deck.now ? [deck.now] : []).concat((deck.set || []).slice(0, 12))
+    for (const s of songs) if (s && acc[s.service] === false) return s.service
+    return ""
+  }
+  readonly property var serviceNames: ({ beatport: "Beatport", applemusic: "Apple Music", ytmusic: "YouTube Music", youtube: "YouTube" })
   readonly property string whereId: deck.where && deck.where.kind === "sonos" ? deck.where.room : "laptop"
   readonly property string whereName: {
     if (whereId === "laptop") return strings.t("deck.laptop")
@@ -129,6 +138,12 @@ Item {
   property string roomText: ""
   readonly property var partyRooms: roomList.filter(r => r.here).sort((a, b) => (b.lead ? 1 : 0) - (a.lead ? 1 : 0))
   readonly property var otherRooms: roomList.filter(r => !r.here)
+  // Bluetooth speakers: paired ones (from the rooms poll), and new ones a Find turned up.
+  property var btList: []
+  property var btFound: []
+  property string btBusy: ""               // the one connecting or pairing
+  readonly property bool btHere: !inSonos && btList.some(b => b.here)
+  readonly property var btNew: btFound.filter(f => !btList.some(b => b.id === f.id))
   // The laptop's output (speaker, headphones), while the Deck plays there.
   readonly property var laptopOut: root.deck.laptopOut || null
   readonly property string outGlyph: !laptopOut ? "󰕾" : laptopOut.kind === "headphones" ? "󰋋"
@@ -146,7 +161,13 @@ Item {
       onStreamFinished: {
         // Only a real change rebuilds the tiles (a hover or a drag survives a poll).
         if (text === root.roomText || root.roomHeld || root.dragging) return
-        try { root.roomList = JSON.parse(text).rooms || []; root.roomText = text } catch (error) {}
+        try {
+          const got = JSON.parse(text)
+          root.roomList = got.rooms || []
+          root.btList = got.bluetooth || []
+          root.roomText = text
+          if (root.btBusy && root.btList.some(b => b.id === root.btBusy && b.here)) root.btBusy = ""
+        } catch (error) {}
       }
     }
   }
@@ -156,6 +177,20 @@ Item {
     running: root.seen
     triggeredOnStart: true
     onTriggered: root.readRooms()
+  }
+  Process {
+    id: btScan
+    command: [root.tool, "deck", "bt", "scan"]
+    stdout: StdioCollector {
+      onStreamFinished: { try { root.btFound = JSON.parse(text).found || [] } catch (error) { root.btFound = [] } btForget.restart() }
+    }
+  }
+  Timer { id: btForget; interval: 120000; onTriggered: root.btFound = [] }
+  Timer { id: btGiveUp; interval: 40000; onTriggered: root.btBusy = "" }
+  function btTap(id, fresh) {
+    btBusy = id
+    btGiveUp.restart()
+    run(fresh ? ["deck", "bt", "pair", id.slice(3)] : ["deck", "where", id])
   }
 
   function read() { if (!reader.running) reader.running = true; else readAgain = true }
@@ -1283,6 +1318,13 @@ Item {
             text: strings.t("deck.sendHome")
             tone: root.teal
             onClicked: root.goHome()
+          }
+          ActionButton { caps: false;
+            visible: root.signedOut !== ""
+            icon: "󰀦"
+            text: strings.t("deck.signIn").arg(root.serviceNames[root.signedOut] || "")
+            tone: Commons.Color.urgent
+            onClicked: root.run(["deck", "signin", root.signedOut])
           }
           Label {
             visible: root.busy || root.status !== ""
@@ -2776,6 +2818,10 @@ Item {
                 visible: root.selectedUids.length === 0 && (root.deck.set || []).length > 0 && !root.locked
                 glyph: "󰆴"; tip: strings.t("deck.clearTip"); onTapped: root.run(["deck", "clear"])
               }
+              HeadLink {
+                visible: root.selectedUids.length === 0 && !root.locked
+                glyph: "󰑓"; tip: strings.t("deck.resetTip"); onTapped: root.run(["deck", "reset"])
+              }
             }
             // Guests' requests: the QR code for the phones' page, and how requests go in.
             DeckPanel {
@@ -4188,6 +4234,14 @@ Item {
             Item { Layout.fillWidth: true }
             ActionButton { caps: false;
               quiet: true
+              icon: btScan.running ? "󰔟" : "󰂰"
+              text: btScan.running ? strings.t("deck.btLooking") : strings.t("deck.btFind")
+              tone: root.teal
+              enabled: !btScan.running
+              onClicked: { root.btFound = []; btScan.running = true }
+            }
+            ActionButton { caps: false;
+              quiet: true
               visible: root.inSonos && root.otherRooms.some(r => !r.busy)
               icon: "󰇧"
               text: strings.t("deck.everywhere")
@@ -4199,7 +4253,7 @@ Item {
             id: strip
             Layout.fillWidth: true
             implicitHeight: 82
-            readonly property int count: 1 + root.partyRooms.length + root.otherRooms.length
+            readonly property int count: 1 + root.btList.length + root.btNew.length + root.partyRooms.length + root.otherRooms.length
             readonly property real tileWidth: Math.max(100, Math.min(176,
               (width - 8 * (count - 1) - (root.inSonos ? 20 + 14 * Math.max(0, root.partyRooms.length - 1) : 0)) / Math.max(1, count)))
 
@@ -4215,8 +4269,22 @@ Item {
               anchors.bottom: parent.bottom
               spacing: 8
 
-              RoomTile { Layout.alignment: Qt.AlignBottom; roomId: "laptop"; name: strings.t("deck.laptop"); laptop: true; here: !root.inSonos
+              RoomTile { Layout.alignment: Qt.AlignBottom; roomId: "laptop"; name: strings.t("deck.laptop"); laptop: true
+                         here: !root.inSonos && !root.btHere
                          volume: root.laptopOut ? root.laptopOut.volume : null }
+
+              // Bluetooth speakers, paired, then any new ones nearby (tap to pair).
+              Repeater {
+                model: root.btList.concat(root.btNew.map(f => Object.assign({ fresh: true }, f)))
+                delegate: RoomTile {
+                  required property var modelData
+                  Layout.alignment: Qt.AlignBottom
+                  roomId: modelData.id; name: modelData.name; bt: true
+                  fresh: !!modelData.fresh; here: !!modelData.here
+                  linked: !!modelData.connected
+                  volume: modelData.here && root.laptopOut ? root.laptopOut.volume : null
+                }
+              }
 
               // ---- the capsule: every room the Deck plays in
               Rectangle {
@@ -6033,6 +6101,10 @@ Item {
     property string roomId: ""
     property string name: ""
     property bool laptop: false
+    property bool bt: false                  // a Bluetooth speaker
+    property bool fresh: false               // ... found nearby, not paired yet
+    property bool linked: false              // ... connected now
+    readonly property bool waiting: bt && root.btBusy === roomId
     property bool here: false
     property bool lead: false
     property bool busy: false
@@ -6064,7 +6136,8 @@ Item {
         Layout.fillWidth: true
         spacing: 6
         Label {
-          text: tile.laptop ? (tile.here && root.laptopOut && root.laptopOut.kind !== "speaker" ? root.outGlyph : "󰌢") : tile.lead && root.partyRooms.length > 1 ? "󰴸" : "󰓃"
+          text: tile.bt ? (tile.here || tile.linked ? "󰂱" : "󰂯")
+                : tile.laptop ? (tile.here && root.laptopOut && root.laptopOut.kind !== "speaker" && root.laptopOut.kind !== "bluetooth" ? root.outGlyph : "󰌢") : tile.lead && root.partyRooms.length > 1 ? "󰴸" : "󰓃"
           font.family: "Iosevka Nerd Font Propo"
           color: tile.here ? root.amber : root.teal
         }
@@ -6078,10 +6151,13 @@ Item {
           Layout.fillWidth: true
           text: tile.here ? (root.now ? (root.deck.playing ? root.now.title || "" : strings.t("deck.paused")) : strings.t("deck.here"))
                 : tile.busy ? "●  " + strings.t("deck.busy")
-                : tileHover.hovered || root.dragging ? strings.t("deck.dropHere") : ""
+                : tile.waiting ? (tile.fresh ? strings.t("deck.btPairing") : strings.t("deck.btConnecting"))
+                : tile.fresh ? strings.t("deck.btPair")
+                : tileHover.hovered || root.dragging ? strings.t("deck.dropHere")
+                : tile.bt ? (tile.linked ? strings.t("deck.btConnected") : strings.t("deck.bt")) : ""
           font.pixelSize: Style.font.caption
-          color: tile.here ? root.amber : tile.busy ? root.teal : root.ink
-          opacity: tile.here || tile.busy ? 0.95 : 0.5
+          color: tile.here ? root.amber : tile.busy || tile.fresh || tile.waiting ? root.teal : root.ink
+          opacity: tile.here || tile.busy || tile.fresh || tile.waiting ? 0.95 : 0.5
           elide: Text.ElideRight
         }
       }
@@ -6146,7 +6222,7 @@ Item {
 
     // + or − on hover: add this room to the music, or take it out.
     Rectangle {
-      visible: !tile.laptop && root.inSonos && tileHover.hovered && !root.dragging && !(tile.here && root.partyRooms.length < 2)
+      visible: !tile.laptop && !tile.bt && root.inSonos && tileHover.hovered && !root.dragging && !(tile.here && root.partyRooms.length < 2)
       anchors.right: parent.right; anchors.top: parent.top
       anchors.margins: 5
       width: 22; height: 22; radius: 11
@@ -6164,8 +6240,34 @@ Item {
       TapHandler { onTapped: root.run(["deck", tile.here ? "leave" : "join", tile.roomId]) }
     }
 
+    // A paired Bluetooth speaker not in use: forget it (unpair) on hover.
+    Rectangle {
+      visible: tile.bt && !tile.fresh && !tile.here && !tile.waiting && tileHover.hovered
+      anchors.right: parent.right; anchors.top: parent.top
+      anchors.margins: 5
+      width: 22; height: 22; radius: 11
+      color: forgetHover.hovered ? Util.alpha(Commons.Color.urgent, 0.3) : Util.alpha(root.ground, 0.85)
+      border.width: 1
+      border.color: Util.alpha(Commons.Color.urgent, 0.7)
+      Label {
+        anchors.centerIn: parent
+        text: "󰅖"
+        font.family: "Iosevka Nerd Font Propo"
+        font.pixelSize: Style.font.caption
+        color: Commons.Color.urgent
+      }
+      HoverHandler { id: forgetHover; cursorShape: Qt.PointingHandCursor; onHoveredChanged: root.hint(parent, strings.t("deck.btForget"), hovered) }
+      TapHandler { onTapped: root.run(["deck", "bt", "forget", tile.roomId.slice(3)]) }
+    }
+
     HoverHandler { id: tileHover; cursorShape: tile.here ? Qt.ArrowCursor : Qt.PointingHandCursor }
-    TapHandler { onTapped: if (!tile.here) root.run(["deck", "where", tile.roomId]) }
+    TapHandler {
+      onTapped: {
+        if (tile.here || tile.waiting) return
+        if (tile.bt) root.btTap(tile.roomId, tile.fresh)
+        else root.run(["deck", "where", tile.roomId])
+      }
+    }
     // Rooms move between the capsule and the rest by dragging (only once the
     // Deck plays in a Sonos room); the grip is the tile above its volume line.
     Item {
@@ -6173,7 +6275,7 @@ Item {
       height: parent.height - 18
       DragHandler {
         target: null
-        enabled: !tile.laptop && root.inSonos
+        enabled: !tile.laptop && !tile.bt && root.inSonos
         onActiveChanged: if (active) root.beginDrag("room", tile.roomId, null, tile.name, "")
                          else if (root.dragging) root.endDrag()
         onCentroidChanged: if (active) root.moveGhost(tile.mapToItem(root.stageItem, centroid.position.x, centroid.position.y))

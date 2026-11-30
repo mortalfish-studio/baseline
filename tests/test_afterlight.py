@@ -57,9 +57,10 @@ _STATE = tempfile.TemporaryDirectory()
 def setUpModule():
     """No test ever touches the Deck's real files, or starts a lookup in the background."""
     here = Path(_STATE.name)
-    for name in ("DECK", "DECK_NOW", "DECK_LOCK", "DECK_RUN_LOCK", "DECK_UNDO", "DECK_DETAILS", "DECK_DETAILS_LOCK", "DECK_SETS"):
+    for name in ("DECK", "DECK_NOW", "DECK_LOCK", "DECK_RUN_LOCK", "DECK_UNDO", "DECK_DETAILS", "DECK_DETAILS_LOCK", "DECK_SETS", "ACCOUNTS"):
         mock.patch.object(al, name, here / name.lower()).start()
     mock.patch.object(al, "deck_details_soon", lambda deck: None).start()
+    mock.patch.object(al, "accounts_soon", lambda: None).start()
 
 
 def tearDownModule():
@@ -3597,3 +3598,49 @@ class AutoDJTidyTest(unittest.TestCase):
             self.assertTrue(al.deck_settle_due(deck))
             deck["autoTidy"] = False
             self.assertFalse(al.deck_settle_due(deck))
+
+
+class SignInAndBluetoothTests(TempCase):
+    def test_signed_out_beatport_stops_the_deck_and_keeps_the_song(self):
+        song = {"uid": "u1", "title": "Famax", "service": "beatport"}
+        deck = {"now": song, "set": [{"uid": "u2", "title": "Next", "service": "beatport"}], "playing": True, "paused": False}
+        with mock.patch.object(al, "toast") as said:
+            self.assertFalse(al.deck_signed_out(deck, song))
+        self.assertFalse(deck["playing"])
+        self.assertIsNone(deck["now"])
+        self.assertEqual([s["uid"] for s in deck["set"]], ["u1", "u2"])
+        self.assertIn("signed you out", said.call_args[0][0])
+
+    def test_a_beatport_song_waits_for_sign_in_rather_than_being_skipped(self):
+        with mock.patch.object(al, "beatport_ready", return_value=False), \
+             mock.patch.object(al, "beatport_open") as opened:
+            self.assertEqual(al.deck_play_laptop({"service": "beatport", "url": "https://www.beatport.com/track/x/1"}), "signed out")
+        opened.assert_not_called()
+
+    def test_bluetooth_info_reads_an_echo_as_a_speaker(self):
+        text = """Device 68:54:FD:00:11:22 (public)
+\tName: Echo Show-ABC
+\tAlias: Echo Show-ABC
+\tClass: 0x00240414
+\tIcon: audio-card
+\tPaired: yes
+\tConnected: no
+\tUUID: Audio Sink                (0000110b-0000-1000-8000-00805f9b34fb)
+"""
+        with mock.patch.object(al, "bt_ctl", return_value=text):
+            dev = al.bt_info("68:54:FD:00:11:22")
+        self.assertEqual(dev["name"], "Echo Show-ABC")
+        self.assertTrue(dev["paired"] and dev["audio"] and dev["named"])
+        self.assertFalse(dev["connected"])
+
+    def test_bluetooth_info_leaves_out_a_nameless_gadget(self):
+        text = "Device 75:2A:CB:D8:C3:D6 (random)\n\tAlias: 75-2A-CB-D8-C3-D6\n\tPaired: no\n"
+        with mock.patch.object(al, "bt_ctl", return_value=text):
+            dev = al.bt_info("75:2A:CB:D8:C3:D6")
+        self.assertFalse(dev["audio"])
+        self.assertFalse(dev["named"])
+
+    def test_only_real_addresses_reach_bluetoothctl(self):
+        self.assertTrue(al.BT_MAC.fullmatch("68:54:FD:00:11:22"))
+        for bad in ("68:54:FD:00:11", "68:54:FD:00:11:22;rm", "--help"):
+            self.assertIsNone(al.BT_MAC.fullmatch(bad))

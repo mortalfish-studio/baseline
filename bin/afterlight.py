@@ -2939,6 +2939,20 @@ def beatport_press_play(url, wait=20, first=False):
                 break
         if not (0 < heard <= 150 and full[0] > heard + 45):
             return True
+        if tries[0] == 0 and not beatport_ready():
+            # Only the sample because Beatport signed you out, and it couldn't sign back in.
+            mix_log("only the sample plays: Beatport is signed out", target.rsplit("/", 2)[-2], {})
+            beatport_bridge({"type": "page", "op": {"type": "click", "label": "^Pause$", "region": "bar"}}, timeout=4)
+            deck_update(lambda d: deck_signed_out(d, d["now"]) if d.get("now") and d["now"].get("service") == "beatport" else None)
+            tries[0] = 99
+            return True
+        if tries[0] == 0 and (read_json(ACCOUNTS, {}) or {}).get("beatportTried", 0) > time.time() - 30:
+            # Just signed back in: the page again, signed in this time.
+            mix_log("signed back in to Beatport: loading the song again", target.rsplit("/", 2)[-2], {})
+            beatport_bridge({"type": "open", "url": target, "play": False})
+            tries[0] += 1
+            time.sleep(3)
+            return False
         tries[0] += 1
         again = tries[0] % 2 == 0
         mix_log("the sample started, not the song: " + ("loading the page again" if again else "pressing Play again"),
@@ -3299,6 +3313,126 @@ def addon_reload():
         if addon_version() == addon_wanted():
             return True
     return False
+
+
+# ---- Signed in? Chrome stays signed in to each service for weeks, but now and
+# then one signs you out, and then Beatport plays only its two-minute sample
+# (and the Deck heard that as songs that wouldn't play). The add-on reads each
+# service's sign-in cookie (its name and expiry, never its value); Beatport
+# signs itself back in, since its account outlasts the shop's sign-in by far.
+# Apple Music and YouTube are never signed in to by Baseline: their window is
+# brought up for you.
+
+ACCOUNTS = STATE.parent / "accounts.json"
+ACCOUNTS_EVERY = 120          # seconds between checks while the Deck is open
+ACCOUNTS_RETRY = 300          # seconds between Beatport's own tries at signing in
+ACCOUNT_APPS = {"beatport": ("Beatport", "chrome-jopilafkghibglefecikcmpaoolnpcjg-Default"),
+                "ytmusic": ("YouTube Music", "chrome-music.youtube.com__-Default"),
+                "youtube": ("YouTube", "chrome-youtube.com__-Default"),
+                "applemusic": ("Apple Music", "chrome-music.apple.com__-Default")}
+
+
+def accounts_check(sign_in=True):
+    """{service: signed in?} for beatport, ytmusic, youtube and applemusic, as
+    Chrome holds them now; with sign_in, Beatport is signed back in first if
+    it's out (at most every few minutes). None when the add-on isn't there."""
+    reply = beatport_bridge({"type": "accounts"}, timeout=5)
+    if not reply or not reply.get("ok"):
+        return None
+    before = read_json(ACCOUNTS, {})
+    tried = before.get("beatportTried", 0) if isinstance(before, dict) else 0
+    if sign_in and not reply["beatport"]["signedIn"] and time.time() - tried > ACCOUNTS_RETRY:
+        tried = time.time()
+        done = beatport_bridge({"type": "signin", "service": "beatport"}, timeout=90) or {}
+        mix_log("beatport was signed out: " + ("signed back in" if done.get("ok") else "it needs you to sign in"))
+        reply = beatport_bridge({"type": "accounts"}, timeout=5) or reply
+    youtube = bool(reply["youtube"]["signedIn"])
+    state = {"beatport": bool(reply["beatport"]["signedIn"]), "ytmusic": youtube, "youtube": youtube,
+             "applemusic": bool(reply["applemusic"]["signedIn"]), "at": int(time.time()), "beatportTried": int(tried)}
+    write_atomic(ACCOUNTS, json.dumps(state) + "\n")
+    return state
+
+
+def accounts_cached():
+    state = read_json(ACCOUNTS, {})
+    return state if isinstance(state, dict) else {}
+
+
+def accounts_soon():
+    """The Deck is open: check the sign-ins now and then, in the background."""
+    if time.time() - accounts_cached().get("at", 0) < ACCOUNTS_EVERY:
+        return
+    write_atomic(ACCOUNTS, json.dumps({**accounts_cached(), "at": int(time.time())}) + "\n")   # one check at a time
+    subprocess.Popen([str(REPO / "bin/afterlight"), "deck", "accounts", "--check"], stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+def beatport_ready():
+    """Before a Beatport song: signed in, or signed back in now. False only
+    when Beatport is surely signed out and couldn't sign itself in."""
+    state = accounts_check(sign_in=False)
+    if state is None or state["beatport"]:
+        return True
+    write_atomic(ACCOUNTS, json.dumps({**state, "beatportTried": 0}) + "\n")
+    state = accounts_check()
+    return bool(state is None or state["beatport"])
+
+
+def account_show(service):
+    """Sign in to a service by hand: its window, brought up (Beatport's on its
+    sign-in page, after trying by itself once more)."""
+    if service == "beatport":
+        write_atomic(ACCOUNTS, json.dumps({**accounts_cached(), "beatportTried": 0}) + "\n")
+        state = accounts_check()
+        if state is None or state["beatport"]:
+            if state:
+                toast("Signed in to Beatport", "The Deck can play again", glyph="󰄬")
+            return
+        beatport_open("https://www.beatport.com/api/auth/signin?callbackUrl=https%3A%2F%2Fwww.beatport.com%2F", focus=True)
+        return
+    name, klass = ACCOUNT_APPS[service]
+    if any(c.get("class") == klass for c in json.loads(quiet_out("hyprctl", "clients", "-j") or "[]")):
+        run("hyprctl", "dispatch", f'hl.dsp.focus({{ window = "class:{klass}" }})')
+    else:
+        subprocess.Popen(["gtk-launch", name], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+def deck_signed_out(deck, song):
+    """A Beatport song couldn't start because Beatport is signed out and
+    couldn't sign itself back in: the Deck stops (rather than skip through
+    the set) and says so; the song stays next."""
+    deck["playing"] = False
+    deck["paused"] = True
+    if deck.get("now") and deck["now"].get("uid") == song.get("uid"):
+        deck["now"] = None
+    if not any(s.get("uid") == song.get("uid") for s in deck["set"]):
+        deck["set"].insert(0, song)
+    toast("Beatport signed you out", "Sign in from the Deck, then press Play", glyph="󰀦")
+    return False
+
+
+def deck_reset():
+    """Playback stuck: the Deck stops, its hidden Beatport windows close, and
+    any half-done mix is forgotten. The set and the song stay; Play starts
+    it afresh."""
+    def stop(d):
+        if d.get("now") and d["playing"]:
+            try:
+                deck_pause(d)
+            except SystemExit:
+                pass
+        d["playing"] = False
+        d["paused"] = True
+        d["mixNow"] = None
+        d["mixDeck"] = None
+        d["expect"] = None
+        d["unplayable"] = None
+    deck_update(stop)
+    reply = beatport_bridge({"type": "deck-reset"}, timeout=8) or {}
+    mix_log("reset", {"closed": reply.get("closed", 0)})
+    accounts_check()
+    toast("The Deck is reset", "Press Play to start the song again", glyph="󰑓")
 
 
 def beatport_open(url, play=False, focus=True):
@@ -5050,6 +5184,8 @@ def deck_play_laptop(song, start_at=0):
     if song["service"] == "beatport":
         # Load the track's page now; press its Play in the background, so the
         # Deck isn't held up while the page loads.
+        if not beatport_ready():
+            return "signed out"
         url = beatport_track_url(song)
         beatport_open(url, focus=False)
         subprocess.Popen([str(REPO / "bin/afterlight"), "beatport", "press", url], stdin=subprocess.DEVNULL,
@@ -6532,6 +6668,8 @@ def deck_start(deck, song=None, start_at=0, tries=0, natural=False, room_after=N
             if other:
                 deck_quiet(was)
             played = deck_play_laptop(song, start_at)
+        if played == "signed out":
+            return deck_signed_out(deck, song)
         if played is False:
             return deck_unplayable(deck, song, was, tries)
     deck["expect"] = {"uid": song["uid"], "since": time.time()}
@@ -6565,6 +6703,8 @@ def deck_start_streamed(deck, room, song, was, was_playing, start_at, tries, roo
             if other:
                 deck_quiet(was)
             played = deck_play_laptop(song, start_at)
+        if played == "signed out":
+            return deck_signed_out(deck, song)
         if played is False:
             return deck_unplayable(deck, song, was, tries)
     # Chrome may open a new sound stream as the song starts: catch it at
@@ -9312,6 +9452,8 @@ def deck_command(settings, args):
         deck["battery"] = deck_battery()
         deck["agents"] = agents_state()
         deck_warm_soon(deck)
+        deck["accounts"] = {k: v for k, v in accounts_cached().items() if k in ACCOUNT_APPS}
+        accounts_soon()
         deck["voiceReady"] = voice_ready()
         deck["voiceName"] = deck_voice_name(deck)
         if deck.get("recapAt") and time.time() - deck["recapAt"] < RECAP_MINUTES * 60:
@@ -9633,7 +9775,22 @@ def deck_command(settings, args):
     elif action == "previous":
         deck_soft(deck_read(), deck_previous)
     elif action == "where" and len(args) == 2:
-        deck_where(args[1], settings)
+        if args[1].startswith("bt:"):
+            bt_use(args[1][3:], settings)
+        else:
+            if args[1] == "laptop":
+                audio_off_bluetooth()
+            deck_where(args[1], settings)
+    elif action == "accounts":
+        print(json.dumps(accounts_check(sign_in="--check" in args) or {}))
+    elif action == "signin" and len(args) == 2 and args[1] in ACCOUNT_APPS:
+        account_show(args[1])
+    elif action == "reset":
+        deck_reset()
+    elif action == "bt" and args[1:] == ["scan"]:
+        print(json.dumps(bt_scan()))
+    elif action == "bt" and len(args) == 3 and args[1] in {"pair", "forget"} and BT_MAC.fullmatch(args[2]):
+        (bt_pair if args[1] == "pair" else bt_forget)(args[2], settings)
     elif action == "rooms":
         print(json.dumps(deck_rooms()))
     elif action == "mine" and len(args) == 2 and args[1] in DECK_SERVICES:
@@ -11001,7 +11158,137 @@ def deck_rooms():
     return {"group": group, "rooms": [{"id": s["id"], "name": s["name"], "group": s["group"], "lead": s["lead"],
                                        "volume": v, "here": s["group"] == group,
                                        "busy": s["group"] != group and states.get(s["group"]) in {"PLAYING", "TRANSITIONING"}}
-                                      for s, v in zip(speakers, volumes)]}
+                                      for s, v in zip(speakers, volumes)],
+            "bluetooth": bt_rooms()}
+
+
+# ---- Bluetooth speakers: an Echo, a party speaker, headphones. Paired ones sit
+# beside the laptop and the Sonos rooms in the Deck's "Play in"; picking one
+# connects it and sends the laptop's sound there (the Deck plays on the
+# laptop, as with its own speakers). Find looks for new ones nearby for a few
+# seconds; one in pairing mode pairs with a tap (no code: speakers have none).
+
+BT_MAC = re.compile(r"[0-9A-F]{2}(:[0-9A-F]{2}){5}")
+BT_SCAN_SECONDS = 10
+
+
+def bt_ctl(*args, timeout=8):
+    try:
+        done = subprocess.run(["bluetoothctl", *args], capture_output=True, text=True, timeout=timeout,
+                              stdin=subprocess.DEVNULL)
+        return done.stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def bt_info(mac):
+    """One device as bluetoothctl knows it: {mac, name, paired, connected, audio}."""
+    text = bt_ctl("info", mac, timeout=4)
+    field = lambda key: (re.search(rf"^\s*{key}: (.*)$", text, re.M) or [None, ""])[1].strip()
+    klass = field("Class")
+    try:
+        audio_class = (int(klass, 16) >> 8) & 0x1F == 4
+    except ValueError:
+        audio_class = False
+    audio = field("Icon").startswith("audio") or audio_class or "Audio Sink" in text
+    return {"mac": mac, "name": clean_text(field("Alias") or field("Name"), 60), "paired": field("Paired") == "yes",
+            "connected": field("Connected") == "yes", "audio": audio, "named": bool(field("Name"))}
+
+
+def bt_list(which=None):
+    """Devices bluetoothctl knows ("Paired", or every one seen lately)."""
+    text = bt_ctl("devices", *([which] if which else []))
+    macs = [m.group(0) for m in (BT_MAC.search(line) for line in text.splitlines() if line.startswith("Device ")) if m]
+    return [bt_info(mac) for mac in dict.fromkeys(macs)]
+
+
+def bt_sink(mac):
+    """The sound output a connected Bluetooth device made, or None."""
+    tag = mac.replace(":", "_")
+    return next((o for o in audio_outputs()["outputs"] if o["kind"] == "bluetooth" and tag in o["name"]), None)
+
+
+def bt_rooms():
+    """Paired speakers for the Deck's "Play in": each with whether the Deck
+    plays through it now and its volume."""
+    if not shutil.which("bluetoothctl"):
+        return []
+    where = deck_read().get("where") or {}
+    on_laptop = where.get("kind") != "sonos"
+    out = []
+    for dev in bt_list("Paired"):
+        if not dev["audio"]:
+            continue
+        sink = bt_sink(dev["mac"]) if dev["connected"] else None
+        here = bool(on_laptop and sink and sink["default"])
+        out.append({"id": "bt:" + dev["mac"], "name": dev["name"] or dev["mac"], "connected": dev["connected"],
+                    "here": here, "volume": sink["volume"] if sink else None})
+    return out
+
+
+def bt_scan():
+    """Speakers nearby that aren't paired yet (they show while in pairing mode)."""
+    if not shutil.which("bluetoothctl"):
+        return {"found": [], "error": "Bluetooth isn't set up on this laptop"}
+    bt_ctl("power", "on")
+    bt_ctl("--timeout", str(BT_SCAN_SECONDS), "scan", "on", timeout=BT_SCAN_SECONDS + 5)
+    found = [d for d in bt_list() if not d["paired"] and d["audio"] and d["named"]]
+    return {"found": [{"id": "bt:" + d["mac"], "name": d["name"]} for d in found]}
+
+
+def bt_pair(mac, settings=None):
+    """Pair, trust (so it reconnects by itself) and play through a new speaker."""
+    info = bt_info(mac)
+    name = info["name"] or "the speaker"
+    if not info["paired"]:
+        # Pairing only works while the device is still in sight of a scan.
+        bt_ctl("--timeout", "4", "scan", "on", timeout=8)
+        reply = bt_ctl("--agent", "NoInputNoOutput", "--timeout", "25", "pair", mac, timeout=30)
+        if "Pairing successful" not in reply and not bt_info(mac)["paired"]:
+            toast(f"Couldn't pair with {name}", "Put it in pairing mode (an Echo: \"Alexa, pair Bluetooth\") and try again",
+                  glyph="󰂲")
+            sys.exit(f"Couldn't pair with {name}.")
+    bt_ctl("trust", mac)
+    bt_use(mac, settings)
+
+
+def bt_use(mac, settings=None):
+    """The laptop's sound goes to this speaker, and the Deck plays on the laptop."""
+    info = bt_info(mac)
+    name = info["name"] or "the speaker"
+    if not info["connected"]:
+        bt_ctl("--timeout", "15", "connect", mac, timeout=20)
+    sink = None
+    for _ in range(20):
+        sink = bt_sink(mac)
+        if sink:
+            break
+        time.sleep(0.5)
+    if not sink:
+        toast(f"Couldn't reach {name}", "Is it switched on and nearby? An Echo may be playing to another phone", glyph="󰂲")
+        sys.exit(f"Couldn't connect to {name}.")
+    where = deck_read().get("where") or {}
+    if where.get("kind") == "sonos":
+        deck_where("laptop", settings)
+    audio_use(sink["name"])
+
+
+def audio_off_bluetooth():
+    """Back to the laptop's own speakers (or wired headphones) from a Bluetooth one."""
+    outputs = audio_outputs()["outputs"]
+    current = next((o for o in outputs if o["default"]), None)
+    if not current or current["kind"] != "bluetooth":
+        return
+    own = next((o for o in outputs if o["kind"] != "bluetooth" and o["connected"]), None)
+    if own:
+        audio_use(own["name"])
+
+
+def bt_forget(mac, settings=None):
+    sink = bt_sink(mac)
+    if sink and sink["default"]:
+        audio_off_bluetooth()
+    bt_ctl("remove", mac)
 
 
 def deck_join(speaker_id, quiet=False):
@@ -11107,8 +11394,8 @@ def deck_laptop_volume(value):
 
 
 def deck_room_volume(speaker_id, value):
-    if speaker_id == "laptop":
-        deck_laptop_volume(value)
+    if speaker_id == "laptop" or speaker_id.startswith("bt:"):
+        deck_laptop_volume(value)        # a Bluetooth speaker the Deck plays through is the laptop's output
         return
     speaker = next((s for s in sonos_speakers() if s["id"] == speaker_id), None)
     if speaker is None or not str(value).isdigit():

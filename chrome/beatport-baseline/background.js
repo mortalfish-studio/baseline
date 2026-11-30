@@ -374,6 +374,7 @@ async function scratchTab(url) {
       tab = win.tabs[0];
     }
     scratchId = tab.id;
+    keep();
     // Never let it make a sound.
     await chrome.tabs.update(tab.id, { muted: true }).catch(() => {});
   }
@@ -387,7 +388,14 @@ async function scratchTab(url) {
 // get the frames Beatport's player needs to load). Baseline says which deck
 // gets which song, so the one playing is never replaced.
 let deckBId = null;
-let mixingUntil = 0;           // while a mix runs, two songs may play at once
+let mixingUntil = 0;
+// The worker sleeps and wakes with its memory wiped: which windows are the
+// Deck's own is kept where a wake can find it, so none is left behind.
+const keep = () => chrome.storage.session.set({ deckBId, scratchId }).catch(() => {});
+const kept = chrome.storage.session.get(["deckBId", "scratchId"]).then((k) => {
+  if (deckBId === null && Number.isInteger(k.deckBId)) deckBId = k.deckBId;
+  if (scratchId === null && Number.isInteger(k.scratchId)) scratchId = k.scratchId;
+}).catch(() => {});           // while a mix runs, two songs may play at once
 
 // Beatport hides a track page's own Play in its narrow layout (a window
 // under about 1100 pixels wide, as when it's tiled beside others), so the
@@ -428,6 +436,9 @@ async function deckTab(which, url) {
       const win = await chrome.windows.create({ url, type: "popup", focused: false, width: 1280, height: 900 });
       tab = win.tabs[0];
       deckBId = tab.id;
+      keep();
+      // Any older deck window (one a sleeping worker lost track of) goes.
+      for (const w of await ourPopups()) if (w.id !== win.id) await chrome.windows.remove(w.id).catch(() => {});
     }
   }
   if (tab && url) {
@@ -435,6 +446,124 @@ async function deckTab(which, url) {
     await new Promise((r) => setTimeout(r, 1500));
   }
   return tab;
+}
+
+// ---- Signed in? Each service's own sign-in cookie says, read by name and
+// expiry only (never its value), plus any Beatport window left on a sign-in
+// page. Beatport signs itself back in: its account keeps you signed in far
+// longer than the shop does, so its own "Sign in with Beatport" is pressed
+// and you're back without a password. When the account wants one, Chrome's
+// saved login is used if it has filled it in; otherwise you're asked.
+const SIGNIN_PAGE = /^https:\/\/(account\.beatport\.com\/|www\.beatport\.com\/api\/auth\/)/;
+async function cookieUntil(url, name) {
+  const c = await chrome.cookies.get({ url, name }).catch(() => null);
+  if (!c) return 0;
+  return c.session || !c.expirationDate ? -1 : Math.round(c.expirationDate);
+}
+async function accounts() {
+  const now = Date.now() / 1000;
+  const live = (until) => until === -1 || until > now;
+  const bp = await cookieUntil("https://www.beatport.com/", "__Secure-next-auth.session-token");
+  const yt = await cookieUntil("https://www.youtube.com/", "SAPISID");
+  const am = await cookieUntil("https://music.apple.com/", "media-user-token");
+  const stuck = (await chrome.tabs.query({})).filter((t) => SIGNIN_PAGE.test(t.url || "")).map((t) => t.id);
+  return {
+    ok: true,
+    beatport: { signedIn: live(bp) && !stuck.length, until: bp, stuck },
+    youtube: { signedIn: live(yt), until: yt },
+    applemusic: { signedIn: live(am), until: am },
+  };
+}
+
+// What a page shows: a sign-in form, Beatport's own "Sign in with Beatport",
+// or neither. (Whether a box has text in it, never what.)
+async function signInPage(tabId) {
+  const [r] = await chrome.scripting.executeScript({ target: { tabId }, func: () => {
+    const shown = (el) => el && el.getBoundingClientRect().width > 0;
+    const button = [...document.querySelectorAll("button, input[type=submit]")]
+      .find((b) => shown(b) && /^(sign in with beatport|continue|log ?in|sign ?in)$/i.test((b.innerText || b.value || "").trim()));
+    const r = button ? button.getBoundingClientRect() : null;
+    return { url: location.href, beatport: !!button && /beatport/i.test(button.innerText || ""),
+             password: shown(document.querySelector("input[type=password]")),
+             at: r ? { x: r.x + r.width / 2, y: r.y + r.height / 2 } : null };
+  } }).catch(() => [null]);
+  return (r && r.result) || { url: "", password: false, beatport: false, at: null };
+}
+
+// A real press (as a person's): Chrome only hands a page the login it has
+// filled in once someone has touched the page.
+async function realPress(tabId, at) {
+  const target = { tabId };
+  try {
+    await chrome.debugger.attach(target, "1.3");
+    for (const type of ["mousePressed", "mouseReleased"]) {
+      await chrome.debugger.sendCommand(target, "Input.dispatchMouseEvent", { type, x: at.x, y: at.y, button: "left", clickCount: 1 });
+    }
+  } catch (error) { log("sign-in press: " + String(error).slice(0, 120)); return false; }
+  finally { await chrome.debugger.detach(target).catch(() => {}); }
+  return true;
+}
+
+const settle = (ms) => new Promise((r) => setTimeout(r, ms));
+async function afterNav(tabId) { await settle(800); await loaded(tabId, 20000); await settle(1500); }
+
+async function beatportSignIn() {
+  const tabs = (await chrome.tabs.query({})).filter((t) => SIGNIN_PAGE.test(t.url || ""));
+  if (!tabs.length) {
+    if ((await accounts()).beatport.signedIn) return { ok: true, already: true };
+    // Signed out with nothing showing it: sign in in the Beatport window,
+    // and come back to the page it was on.
+    const [player] = await beatportTabs();
+    if (!player) return { ok: false, error: "no Beatport tab" };
+    tabs.push(player);
+  }
+  let need = null;
+  for (const tab of tabs) {
+    const back = BEATPORT.test(tab.url || "") && !SIGNIN_PAGE.test(tab.url) ? tab.url.split("#")[0] : "https://www.beatport.com/";
+    // A sign-in page left open goes stale (its one-off key is spent), so
+    // each starts afresh from Beatport's own sign-in.
+    await chrome.tabs.update(tab.id, { url: "https://www.beatport.com/api/auth/signin?callbackUrl=" + encodeURIComponent(back) });
+    await afterNav(tab.id);
+    for (let step = 0; step < 3; step++) {
+      const page = await signInPage(tab.id);
+      if (!SIGNIN_PAGE.test(page.url)) break;                  // back on Beatport: signed in
+      if (!page.at) { need = tab.id; break; }
+      if (page.beatport) {
+        await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: () => {
+          const b = [...document.querySelectorAll("button")].find((x) => /^sign in with beatport$/i.test(x.innerText.trim()));
+          if (b) b.click();
+        } }).catch(() => {});
+      } else if (page.password && step < 2) {
+        // The account wants its password: Chrome's saved one, if it filled it.
+        log("beatport sign-in: using Chrome's saved login");
+        if (!(await realPress(tab.id, page.at))) { need = tab.id; break; }
+      } else { need = tab.id; break; }
+      await afterNav(tab.id);
+    }
+    const end = await chrome.tabs.get(tab.id).catch(() => null);
+    if (end && SIGNIN_PAGE.test(end.url || "")) need = tab.id;
+  }
+  const state = await accounts();
+  log("beatport sign-in: " + (state.beatport.signedIn ? "signed in" : "needs you"));
+  return { ok: state.beatport.signedIn, needs: state.beatport.signedIn ? null : need };
+}
+
+// The Deck's own Beatport windows (deck b, left behind or stuck), closed;
+// the player window itself stays.
+async function ourPopups() {
+  const out = [];
+  for (const w of await chrome.windows.getAll({ populate: true, windowTypes: ["popup"] })) {
+    if ((w.tabs || []).some((t) => /^https:\/\/(www|account)\.beatport\.com\//.test(t.url || t.pendingUrl || ""))) out.push(w);
+  }
+  return out;
+}
+async function deckReset() {
+  let closed = 0;
+  for (const w of await ourPopups()) { await chrome.windows.remove(w.id).catch(() => {}); closed++; }
+  if (scratchId !== null) await chrome.tabs.remove(scratchId).catch(() => {});
+  deckBId = null; scratchId = null; mixingUntil = 0;
+  keep();
+  return { ok: true, closed };
 }
 
 // ---- One thing playing at a time: when a Beatport or YouTube tab starts
@@ -520,6 +649,7 @@ chrome.tabs.onUpdated.addListener(async (tabId, info, tab) => {
 
 async function handle(message) {
   if (!message || typeof message !== "object") return { ok: false };
+  await kept;
   if (message.type === "version") return { ok: true, version: chrome.runtime.getManifest().version };
   if (message.type === "reload") {
     // Baseline asks after an update, so a new version takes without a trip to chrome://extensions.
@@ -588,6 +718,7 @@ async function handle(message) {
       if (tab) await chrome.windows.remove(tab.windowId).catch(() => {});
     }
     deckBId = null;
+    keep();
     return { ok: true };
   }
   if (message.type === "mixing") {
@@ -597,6 +728,7 @@ async function handle(message) {
   if (message.type === "scratch-close") {
     if (scratchId !== null) await chrome.tabs.remove(scratchId).catch(() => {});
     scratchId = null;
+    keep();
     return { ok: true };
   }
   if (message.type === "media") {
@@ -608,6 +740,12 @@ async function handle(message) {
     // Apple Music's own player: what's playing, or queue and play by id.
     return await appleMusic(message.op || {});
   }
+  if (message.type === "accounts") return await accounts();
+  if (message.type === "signin") {
+    if (message.service !== "beatport") return { ok: false, error: "only Beatport signs in by itself" };
+    return await beatportSignIn();
+  }
+  if (message.type === "deck-reset") return await deckReset();
   if (message.type === "tabs") {
     return { tabs: (await beatportTabs()).map((t) => ({ id: t.id, url: t.url, audible: !!t.audible, title: t.title })) };
   }
