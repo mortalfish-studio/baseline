@@ -11165,8 +11165,9 @@ def deck_rooms():
 # ---- Bluetooth speakers: an Echo, a party speaker, headphones. Paired ones sit
 # beside the laptop and the Sonos rooms in the Deck's "Play in"; picking one
 # connects it and sends the laptop's sound there (the Deck plays on the
-# laptop, as with its own speakers). Find looks for new ones nearby for a few
-# seconds; one in pairing mode pairs with a tap (no code: speakers have none).
+# laptop, as with its own speakers). The Deck's Bluetooth card looks for new
+# ones nearby for a few seconds; Add pairs one in pairing mode (no code:
+# speakers have none). Ones you didn't add are never kept.
 
 BT_MAC = re.compile(r"[0-9A-F]{2}(:[0-9A-F]{2}){5}")
 BT_SCAN_SECONDS = 10
@@ -11237,7 +11238,8 @@ def bt_scan():
 
 
 def bt_pair(mac, settings=None):
-    """Pair, trust (so it reconnects by itself) and play through a new speaker."""
+    """Add a speaker: pair and trust it (so it reconnects by itself). Playing
+    through it is a separate choice (bt_use)."""
     info = bt_info(mac)
     name = info["name"] or "the speaker"
     if not info["paired"]:
@@ -11249,7 +11251,7 @@ def bt_pair(mac, settings=None):
                   glyph="󰂲")
             sys.exit(f"Couldn't pair with {name}.")
     bt_ctl("trust", mac)
-    bt_use(mac, settings)
+    toast(f"Added {name}", "Choose Play here in the Deck's Bluetooth card to play through it", glyph="󰂱")
 
 
 def bt_use(mac, settings=None):

@@ -142,6 +142,8 @@ Item {
   property var btList: []
   property var btFound: []
   property string btBusy: ""               // the one connecting or pairing
+  property bool btOpen: false              // the Bluetooth card
+  readonly property var btActive: btList.find(b => b.here) || null
   readonly property bool btHere: !inSonos && btList.some(b => b.here)
   readonly property var btNew: btFound.filter(f => !btList.some(b => b.id === f.id))
   // The laptop's output (speaker, headphones), while the Deck plays there.
@@ -166,7 +168,8 @@ Item {
           root.roomList = got.rooms || []
           root.btList = got.bluetooth || []
           root.roomText = text
-          if (root.btBusy && root.btList.some(b => b.id === root.btBusy && b.here)) root.btBusy = ""
+          if (root.btBusy && root.btList.some(b => b.id === root.btBusy && (b.here || root.btFound.some(f => f.id === b.id))))
+            root.btBusy = ""
         } catch (error) {}
       }
     }
@@ -191,6 +194,12 @@ Item {
     btBusy = id
     btGiveUp.restart()
     run(fresh ? ["deck", "bt", "pair", id.slice(3)] : ["deck", "where", id])
+  }
+  // Open: look for speakers nearby at once. Closed: what it found but you
+  // didn't add drops away.
+  onBtOpenChanged: {
+    if (btOpen) { btFound = []; if (!btScan.running) btScan.running = true }
+    else { btFound = []; btForget.stop() }
   }
 
   function read() { if (!reader.running) reader.running = true; else readAgain = true }
@@ -4234,11 +4243,10 @@ Item {
             Item { Layout.fillWidth: true }
             ActionButton { caps: false;
               quiet: true
-              icon: btScan.running ? "󰔟" : "󰂰"
-              text: btScan.running ? strings.t("deck.btLooking") : strings.t("deck.btFind")
-              tone: root.teal
-              enabled: !btScan.running
-              onClicked: { root.btFound = []; btScan.running = true }
+              icon: "󰂯"
+              text: strings.t("deck.bt")
+              tone: root.btOpen || root.btHere ? root.amber : root.teal
+              onClicked: root.btOpen = !root.btOpen
             }
             ActionButton { caps: false;
               quiet: true
@@ -4253,7 +4261,7 @@ Item {
             id: strip
             Layout.fillWidth: true
             implicitHeight: 82
-            readonly property int count: 1 + root.btList.length + root.btNew.length + root.partyRooms.length + root.otherRooms.length
+            readonly property int count: 1 + (root.btList.length ? 1 : 0) + root.partyRooms.length + root.otherRooms.length
             readonly property real tileWidth: Math.max(100, Math.min(176,
               (width - 8 * (count - 1) - (root.inSonos ? 20 + 14 * Math.max(0, root.partyRooms.length - 1) : 0)) / Math.max(1, count)))
 
@@ -4272,19 +4280,6 @@ Item {
               RoomTile { Layout.alignment: Qt.AlignBottom; roomId: "laptop"; name: strings.t("deck.laptop"); laptop: true
                          here: !root.inSonos && !root.btHere
                          volume: root.laptopOut ? root.laptopOut.volume : null }
-
-              // Bluetooth speakers, paired, then any new ones nearby (tap to pair).
-              Repeater {
-                model: root.btList.concat(root.btNew.map(f => Object.assign({ fresh: true }, f)))
-                delegate: RoomTile {
-                  required property var modelData
-                  Layout.alignment: Qt.AlignBottom
-                  roomId: modelData.id; name: modelData.name; bt: true
-                  fresh: !!modelData.fresh; here: !!modelData.here
-                  linked: !!modelData.connected
-                  volume: modelData.here && root.laptopOut ? root.laptopOut.volume : null
-                }
-              }
 
               // ---- the capsule: every room the Deck plays in
               Rectangle {
@@ -4395,6 +4390,114 @@ Item {
                   Layout.alignment: Qt.AlignBottom
                   roomId: modelData.id; name: modelData.name; volume: modelData.volume
                   busy: !!modelData.busy
+                }
+              }
+
+              // Bluetooth, last and small: the speaker in use, or how many
+              // you've added. Tap for the card.
+              RoomTile {
+                visible: root.btList.length > 0
+                Layout.alignment: Qt.AlignBottom
+                implicitWidth: Math.round(root.tileWidth * 0.8)
+                roomId: root.btActive ? root.btActive.id : "bt"
+                name: root.btActive ? root.btActive.name : strings.t("deck.bt")
+                bt: true; card: true
+                here: !!root.btActive
+                linked: root.btList.some(b => b.connected)
+                volume: root.btActive && root.laptopOut ? root.laptopOut.volume : null
+              }
+            }
+
+            // ---- the Bluetooth card: your speakers, and new ones nearby to add
+            Rectangle {
+              id: btCard
+              visible: opacity > 0
+              opacity: root.btOpen ? 1 : 0
+              scale: root.btOpen ? 1 : 0.97
+              Behavior on opacity { NumberAnimation { duration: Style.duration(root.btOpen ? 180 : 120); easing.type: Easing.OutCubic } }
+              Behavior on scale { NumberAnimation { duration: Style.duration(180); easing.type: Easing.Bezier; easing.bezierCurve: Style.easeOut } }
+              transformOrigin: Item.BottomRight
+              z: 60
+              anchors.right: parent.right
+              anchors.bottom: parent.top
+              anchors.bottomMargin: 34
+              width: 360
+              height: btCol.implicitHeight + 28
+              radius: Style.cornerRadius > 0 ? 10 : 0
+              color: Qt.tint(root.ground, Util.alpha(root.ink, 0.04))
+              border.width: 1
+              border.color: Util.alpha(root.teal, 0.45)
+              TapHandler {}            // taps inside stay inside
+              ColumnLayout {
+                id: btCol
+                anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
+                anchors.margins: 14
+                spacing: 8
+                RowLayout {
+                  Layout.fillWidth: true
+                  Label { text: "󰂯"; font.family: "Iosevka Nerd Font Propo"; color: root.teal }
+                  Label { Layout.fillWidth: true; text: strings.t("deck.bt").toUpperCase(); font.pixelSize: Style.font.caption; font.letterSpacing: 2; opacity: 0.7 }
+                  Label {
+                    text: "󰅖"; font.family: "Iosevka Nerd Font Propo"; opacity: btClose.hovered ? 1 : 0.6
+                    HoverHandler { id: btClose; cursorShape: Qt.PointingHandCursor }
+                    TapHandler { onTapped: root.btOpen = false }
+                  }
+                }
+                // Yours: play through one, or forget it.
+                Label {
+                  visible: root.btList.length === 0
+                  Layout.fillWidth: true
+                  text: strings.t("deck.btNone")
+                  wrapMode: Text.WordWrap
+                  font.pixelSize: Style.font.caption
+                  opacity: 0.55
+                }
+                Repeater {
+                  model: root.btList
+                  delegate: BtRow {
+                    required property var modelData
+                    devId: modelData.id; name: modelData.name
+                    status: modelData.here ? strings.t("deck.btPlaying")
+                            : root.btBusy === modelData.id ? strings.t("deck.btConnecting")
+                            : modelData.connected ? strings.t("deck.btConnected") : ""
+                    action: modelData.here ? "" : strings.t("deck.btUse")
+                    lit: !!modelData.here
+                    forgettable: !modelData.here
+                    onActed: root.btTap(modelData.id, false)
+                  }
+                }
+                // Nearby: found while the card is open; Add pairs one.
+                Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Util.alpha(root.ink, 0.08); Layout.topMargin: 4 }
+                RowLayout {
+                  Layout.fillWidth: true
+                  Label { Layout.fillWidth: true; text: strings.t("deck.btNearby").toUpperCase(); font.pixelSize: Style.font.caption; font.letterSpacing: 2; opacity: 0.55 }
+                  Label {
+                    text: btScan.running ? "󰔟  " + strings.t("deck.btLooking") : "󰑓  " + strings.t("deck.btAgain")
+                    font.family: "Iosevka Nerd Font Propo"
+                    font.pixelSize: Style.font.caption
+                    color: root.teal
+                    opacity: btScan.running ? 0.6 : (btAgain.hovered ? 1 : 0.8)
+                    HoverHandler { id: btAgain; cursorShape: btScan.running ? Qt.ArrowCursor : Qt.PointingHandCursor }
+                    TapHandler { onTapped: if (!btScan.running) { root.btFound = []; btScan.running = true } }
+                  }
+                }
+                Label {
+                  visible: root.btNew.length === 0
+                  Layout.fillWidth: true
+                  text: btScan.running ? strings.t("deck.btHint") : strings.t("deck.btNoneNearby")
+                  wrapMode: Text.WordWrap
+                  font.pixelSize: Style.font.caption
+                  opacity: 0.55
+                }
+                Repeater {
+                  model: root.btNew
+                  delegate: BtRow {
+                    required property var modelData
+                    devId: modelData.id; name: modelData.name
+                    status: root.btBusy === modelData.id ? strings.t("deck.btPairing") : ""
+                    action: root.btBusy === modelData.id ? "" : strings.t("deck.btAdd")
+                    onActed: root.btTap(modelData.id, true)
+                  }
                 }
               }
             }
@@ -6096,6 +6199,37 @@ Item {
   // A room: tap to play the Deck there, drop a song on it to play it there.
   // In the capsule it has its own volume and can be dragged out; outside, it
   // can be dragged in (or + on hover).
+  // One speaker in the Bluetooth card: its name, how it is, an action, and forget.
+  component BtRow: RowLayout {
+    id: br
+    property string devId: ""
+    property string name: ""
+    property string status: ""
+    property string action: ""
+    property bool lit: false
+    property bool forgettable: false
+    signal acted()
+    Layout.fillWidth: true
+    spacing: 8
+    Label { text: br.lit ? "󰂱" : "󰂯"; font.family: "Iosevka Nerd Font Propo"; color: br.lit ? root.amber : root.teal }
+    ColumnLayout {
+      Layout.fillWidth: true
+      spacing: 0
+      Label { Layout.fillWidth: true; text: br.name; font.bold: true; elide: Text.ElideRight; color: br.lit ? root.amber : root.ink }
+      Label { visible: br.status !== ""; Layout.fillWidth: true; text: br.status; font.pixelSize: Style.font.caption; opacity: 0.6; elide: Text.ElideRight }
+    }
+    ActionButton { caps: false; quiet: true; visible: br.action !== ""; text: br.action; tone: root.teal; onClicked: br.acted() }
+    Label {
+      visible: br.forgettable
+      text: "󰅖"
+      font.family: "Iosevka Nerd Font Propo"
+      color: forgetRow.hovered ? Commons.Color.urgent : root.ink
+      opacity: forgetRow.hovered ? 1 : 0.35
+      HoverHandler { id: forgetRow; cursorShape: Qt.PointingHandCursor; onHoveredChanged: root.hint(parent, strings.t("deck.btForget"), hovered) }
+      TapHandler { onTapped: root.run(["deck", "bt", "forget", br.devId.slice(3)]) }
+    }
+  }
+
   component RoomTile: Rectangle {
     id: tile
     property string roomId: ""
@@ -6104,6 +6238,7 @@ Item {
     property bool bt: false                  // a Bluetooth speaker
     property bool fresh: false               // ... found nearby, not paired yet
     property bool linked: false              // ... connected now
+    property bool card: false                // ... the one Bluetooth tile: opens its card
     readonly property bool waiting: bt && root.btBusy === roomId
     property bool here: false
     property bool lead: false
@@ -6154,6 +6289,7 @@ Item {
                 : tile.waiting ? (tile.fresh ? strings.t("deck.btPairing") : strings.t("deck.btConnecting"))
                 : tile.fresh ? strings.t("deck.btPair")
                 : tileHover.hovered || root.dragging ? strings.t("deck.dropHere")
+                : tile.card ? strings.tn("deck.btCount", root.btList.length).arg(root.btList.length)
                 : tile.bt ? (tile.linked ? strings.t("deck.btConnected") : strings.t("deck.bt")) : ""
           font.pixelSize: Style.font.caption
           color: tile.here ? root.amber : tile.busy || tile.fresh || tile.waiting ? root.teal : root.ink
@@ -6242,7 +6378,7 @@ Item {
 
     // A paired Bluetooth speaker not in use: forget it (unpair) on hover.
     Rectangle {
-      visible: tile.bt && !tile.fresh && !tile.here && !tile.waiting && tileHover.hovered
+      visible: tile.bt && !tile.card && !tile.fresh && !tile.here && !tile.waiting && tileHover.hovered
       anchors.right: parent.right; anchors.top: parent.top
       anchors.margins: 5
       width: 22; height: 22; radius: 11
@@ -6260,9 +6396,10 @@ Item {
       TapHandler { onTapped: root.run(["deck", "bt", "forget", tile.roomId.slice(3)]) }
     }
 
-    HoverHandler { id: tileHover; cursorShape: tile.here ? Qt.ArrowCursor : Qt.PointingHandCursor }
+    HoverHandler { id: tileHover; cursorShape: tile.here && !tile.card ? Qt.ArrowCursor : Qt.PointingHandCursor }
     TapHandler {
       onTapped: {
+        if (tile.card) { root.btOpen = !root.btOpen; return }
         if (tile.here || tile.waiting) return
         if (tile.bt) root.btTap(tile.roomId, tile.fresh)
         else root.run(["deck", "where", tile.roomId])
