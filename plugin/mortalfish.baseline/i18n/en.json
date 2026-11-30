@@ -563,6 +563,7 @@
   "deck.btPlaying": "Playing here",
   "deck.btUse": "Play here",
   "deck.btAdd": "Add",
+  "deck.outTip": "Where the laptop plays: tap to switch between speaker and headphones. It stays there when headphones go in or out; listening ahead uses the other one",
   "deck.prepare": "Prepare",
   "deck.prepareTip": "Prepare this mix by hand: where it takes over, where the next song comes in from, and listen ahead in headphones",
   "deck.prepareTitle": "Prepare the mix",

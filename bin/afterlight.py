@@ -2103,10 +2103,18 @@ def audio_outputs():
     return {"outputs": outputs, "default": default}
 
 
-def audio_use(name):
+AUDIO_PIN = STATE.parent / "audio-pin"
+
+
+def audio_use(name, pin=True):
+    """Play through output name (and move what's playing there). With pin,
+    it's where you chose: while the Deck is open, plugging something in
+    (headphones the system switches to) doesn't move the music."""
     known = {o["name"] for o in audio_outputs()["outputs"]}
     if name not in known:
         sys.exit("That output isn't there any more.")
+    if pin:
+        write_atomic(AUDIO_PIN, name + "\n")
     run("pactl", "set-default-sink", name)
     # Move whatever is already playing, so the switch is heard straight away.
     try:
@@ -5377,6 +5385,44 @@ def mix_lanes(style, seconds, beat):
     return a, b, s
 
 
+# ---- Two voices at once: a song singing over another is the clash a DJ
+# avoids most. The hearing says how much of the voice's band moves off the
+# beat (instruments repeat on it; a singer doesn't), and the title helps
+# ("feat.", a vocal mix; a dub or instrumental hasn't one). When both songs
+# likely sing where they meet, the mids trade places sooner and deeper, so
+# only one voice is ever up front.
+
+MIX_VOICE = 0.6                # the voice's band this far off the beat: someone's singing (provisional)
+MIX_VOICE_TITLE = re.compile(r"\b(feat\.?|ft\.|vocal|vox)\b", re.I)
+MIX_NO_VOICE_TITLE = re.compile(r"\b(dub|instrumental|tool|beats?)\b(?![^()]*\bvocal)", re.I)
+
+
+def mix_sings(song, grid):
+    """Does song likely sing where it was heard? True, False, or None (can't tell)."""
+    title = str(song.get("title", ""))
+    if MIX_NO_VOICE_TITLE.search(title):
+        return False
+    heard = (grid or {}).get("voice")
+    if isinstance(heard, (int, float)) and heard >= MIX_VOICE:
+        return True
+    if MIX_VOICE_TITLE.search(title):
+        return True
+    return False if isinstance(heard, (int, float)) else None
+
+
+def mix_vocal_guard(style, lanes, seconds):
+    """A plan's lanes with the mids traded so only one voice is up front."""
+    k, s, half = MIX_KILL, seconds, seconds / 2
+    mids = {"swap": ([[s * 0.2, 0], [half, -10], [s * 0.8, -18]], [[0, -14], [half, -6], [s * 0.8, 0]]),
+            "beat": ([[s * 0.3, 0], [s * 0.6, -20]], [[0, k], [s * 0.6, k], [s * 0.9, 0]]),
+            "smooth": ([[s * 0.25, 0], [half, -14]], [[0, -14], [half, -14], [s * 0.75, 0]]),
+            "filter": ([[s * 0.3, 0], [s * 0.6, -12]], [[0, -10], [s * 0.55, -10], [s * 0.8, 0]])}
+    if style not in mids:
+        return lanes
+    a, b = mids[style]
+    return {"a": {**lanes["a"], "mid": a}, "b": {**lanes["b"], "mid": b}}
+
+
 def png_heights(data):
     """A waveform picture (a PNG, as Beatport draws one per track): per
     column, how much of its height is drawn, 0-1. None if it isn't a PNG
@@ -6076,6 +6122,11 @@ def deck_mix_cue(a, b, live, idle, url_b, say, route=None, wanted=lambda: True, 
     if moved is None or not wanted():
         say("the playing song stopped" if moved is None else "not wanted any more")
         return None
+    # Two voices where they meet: the mids trade sooner and deeper.
+    sings = (mix_sings(a, grid_a), mix_sings(b, grid_b))
+    plan["vocals"] = {"a": grid_a.get("voice"), "b": grid_b.get("voice"), "guard": sings == (True, True)}
+    if sings == (True, True):
+        plan["lanes"] = mix_vocal_guard(plan["style"], plan["lanes"], plan["seconds"])
     # Levels: the old song stays where it is; the new one is evened out to it.
     trim_a = (look_a.get("eq") or {}).get("gain") or 1.0
     trim_a = trim_a if 0.3 <= trim_a <= 1.5 else 1.0
@@ -10195,6 +10246,8 @@ def deck_command(settings, args):
         deck_reset()
     elif action == "heal":
         deck_heal()
+    elif action == "out" and len(args) == 2:
+        audio_use(args[1])
     elif action == "mixes" and len(args) == 5 and args[1] == "point":
         deck_mix_points_set(args[2], args[3], args[4])
     elif action == "prepare" and len(args) == 2:
@@ -11618,8 +11671,8 @@ def bt_info(mac):
             "connected": field("Connected") == "yes", "audio": audio, "named": bool(field("Name"))}
 
 
-def bt_list(which=None):
-    """Devices bluetoothctl knows ("Paired", or every one seen lately)."""
+def bt_known(which=None):
+    """Devices bluetoothctl knows ("Paired", or every one seen lately), each as bt_info."""
     text = bt_ctl("devices", *([which] if which else []))
     macs = [m.group(0) for m in (BT_MAC.search(line) for line in text.splitlines() if line.startswith("Device ")) if m]
     return [bt_info(mac) for mac in dict.fromkeys(macs)]
@@ -11639,7 +11692,7 @@ def bt_rooms():
     where = deck_read().get("where") or {}
     on_laptop = where.get("kind") != "sonos"
     out = []
-    for dev in bt_list("Paired"):
+    for dev in bt_known("Paired"):
         if not dev["audio"]:
             continue
         sink = bt_sink(dev["mac"]) if dev["connected"] else None
@@ -11655,7 +11708,7 @@ def bt_scan():
         return {"found": [], "error": "Bluetooth isn't set up on this laptop"}
     bt_ctl("power", "on")
     bt_ctl("--timeout", str(BT_SCAN_SECONDS), "scan", "on", timeout=BT_SCAN_SECONDS + 5)
-    found = [d for d in bt_list() if not d["paired"] and d["audio"] and d["named"]]
+    found = [d for d in bt_known() if not d["paired"] and d["audio"] and d["named"]]
     return {"found": [{"id": "bt:" + d["mac"], "name": d["name"]} for d in found]}
 
 
@@ -11798,12 +11851,29 @@ def deck_everywhere():
 
 
 def deck_laptop_out():
-    """What the laptop plays through, for the Deck: {kind, label, volume, muted}."""
+    """What the laptop plays through, for the Deck: {kind, label, volume,
+    muted, choices: the wired outputs to pick between}. The one you picked
+    is kept: if the system moved the sound (headphones plugged in), it's put back."""
     try:
-        out = next((o for o in audio_outputs()["outputs"] if o["default"]), None)
+        outputs = audio_outputs()["outputs"]
     except Exception:
         return None
-    return out and {k: out[k] for k in ("kind", "label", "volume", "muted")}
+    pinned = AUDIO_PIN.read_text().strip() if AUDIO_PIN.is_file() else ""
+    current = next((o for o in outputs if o["default"]), None)
+    if not pinned and current:
+        write_atomic(AUDIO_PIN, current["name"] + "\n")      # where it plays now is where it stays
+        pinned = current["name"]
+    keep = next((o for o in outputs if o["name"] == pinned and o["connected"]), None)
+    if keep and current and current["name"] != keep["name"]:
+        audio_use(keep["name"], pin=False)
+        outputs = audio_outputs()["outputs"]
+        current = next((o for o in outputs if o["default"]), None)
+    if not current:
+        return None
+    wired = [o for o in outputs if o["connected"] and o["kind"] != "bluetooth"]
+    return {**{k: current[k] for k in ("kind", "label", "volume", "muted")},
+            "choices": [{"name": o["name"], "label": o["label"], "kind": o["kind"], "on": o["default"]} for o in wired]
+                       if len(wired) > 1 else []}
 
 
 def deck_laptop_volume(value):

@@ -6801,6 +6801,36 @@ Item {
       TapHandler { onTapped: root.run(["deck", tile.here ? "leave" : "join", tile.roomId]) }
     }
 
+    // The laptop's own outputs (speaker, headphones): which one the music's in.
+    // Tap to switch; the Deck keeps it there, even when headphones go in or out.
+    Rectangle {
+      id: outChip
+      readonly property var choices: tile.laptop && root.laptopOut ? root.laptopOut.choices || [] : []
+      readonly property var current: choices.find(c => c.on) || null
+      visible: choices.length > 1 && !root.btHere
+      anchors.right: parent.right; anchors.top: parent.top
+      anchors.margins: 5
+      width: outText.implicitWidth + 14; height: 20; radius: 10
+      color: outHover.hovered ? Util.alpha(root.teal, 0.2) : Util.alpha(root.ground, 0.85)
+      border.width: 1
+      border.color: Util.alpha(root.teal, outHover.hovered ? 0.8 : 0.4)
+      Label {
+        id: outText
+        anchors.centerIn: parent
+        text: outChip.current ? (outChip.current.kind === "headphones" ? "󰋋 " : "󰓃 ") + outChip.current.label : ""
+        font.family: "Iosevka Nerd Font Propo"
+        font.pixelSize: Style.font.caption - 1
+        color: root.teal
+      }
+      HoverHandler { id: outHover; cursorShape: Qt.PointingHandCursor; onHoveredChanged: root.hint(outChip, strings.t("deck.outTip"), hovered) }
+      TapHandler {
+        onTapped: {
+          const c = outChip.choices, at = c.indexOf(outChip.current)
+          root.run(["deck", "out", c[(at + 1) % c.length].name])
+        }
+      }
+    }
+
     // A paired Bluetooth speaker not in use: forget it (unpair) on hover.
     Rectangle {
       visible: tile.bt && !tile.card && !tile.fresh && !tile.here && !tile.waiting && tileHover.hovered

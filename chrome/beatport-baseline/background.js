@@ -389,10 +389,11 @@ async function scratchTab(url) {
 // gets which song, so the one playing is never replaced.
 let deckBId = null;
 let mixingUntil = 0;
-// The worker sleeps and wakes with its memory wiped: which windows are the
-// Deck's own is kept where a wake can find it, so none is left behind.
-const keep = () => chrome.storage.session.set({ deckBId, scratchId }).catch(() => {});
-const kept = chrome.storage.session.get(["deckBId", "scratchId"]).then((k) => {
+// The worker sleeps and wakes with its memory wiped, and the add-on may be
+// reloaded mid-set: which windows are the Deck's own is kept where either
+// can find it (a tab that's gone is simply not found), so none is left behind.
+const keep = () => chrome.storage.local.set({ deckBId, scratchId }).catch(() => {});
+const kept = chrome.storage.local.get(["deckBId", "scratchId"]).then((k) => {
   if (deckBId === null && Number.isInteger(k.deckBId)) deckBId = k.deckBId;
   if (scratchId === null && Number.isInteger(k.scratchId)) scratchId = k.scratchId;
 }).catch(() => {});           // while a mix runs, two songs may play at once

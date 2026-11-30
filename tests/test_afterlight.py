@@ -3760,3 +3760,21 @@ class MixPointTests(TempCase):
         with mock.patch.object(al, "mix_grid_kept", return_value={"offset": 0.25, "period": 0.5}):
             self.assertEqual(al.mix_snap({"bpm": 120}, 40), 32.25)
             self.assertEqual(al.mix_snap({"bpm": 120}, 41), 48.25)
+
+
+class VocalGuardTests(TempCase):
+    def test_titles_and_hearing_say_who_sings(self):
+        self.assertTrue(al.mix_sings({"title": "Show Me Love (feat. Robin S) (Extended Mix)"}, {}))
+        self.assertFalse(al.mix_sings({"title": "Rhyme Dust (Dub Mix)"}, {"voice": 0.9}))
+        self.assertTrue(al.mix_sings({"title": "Famax (Original Mix)"}, {"voice": 0.7}))
+        self.assertFalse(al.mix_sings({"title": "Famax (Original Mix)"}, {"voice": 0.2}))
+        self.assertIsNone(al.mix_sings({"title": "Famax (Original Mix)"}, {}))
+
+    def test_the_guard_trades_mids_and_leaves_the_rest(self):
+        a, b, _ = al.mix_lanes("smooth", 30, 0.5)
+        guarded = al.mix_vocal_guard("smooth", {"a": a, "b": b}, 30)
+        self.assertEqual(guarded["a"]["gain"], a["gain"])
+        self.assertEqual(guarded["a"]["mid"][-1][1], -14)
+        self.assertEqual(guarded["b"]["mid"][0][1], -14)
+        cut = al.mix_lanes("cut", 8, 0.5)
+        self.assertEqual(al.mix_vocal_guard("cut", {"a": cut[0], "b": cut[1]}, 8), {"a": cut[0], "b": cut[1]})

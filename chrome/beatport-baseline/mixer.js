@@ -107,6 +107,45 @@
     }
     return s.attackFilter;
   }
+  // The voice's band (where a singer sits, 300 Hz to 3.4 kHz), added when first
+  // asked for: is someone singing where the mix will be?
+  function voiceBand(s) {
+    if (!s.voiceFilter) {
+      s.voiceFilter = s.ctx.createBiquadFilter();
+      s.voiceFilter.type = "bandpass";
+      s.voiceFilter.frequency.value = 1000;
+      s.voiceFilter.Q.value = 0.33;
+      s.source.connect(s.voiceFilter);
+    }
+    return s.voiceFilter;
+  }
+  // How much a band's loudness moves in a way the beat doesn't explain: dance
+  // music's instruments repeat on the beat (their envelope matches itself a
+  // beat later), a voice doesn't. 0 (all on the beat) to 1, and its level (dB).
+  function voiceOf(rows, period, sampleRate) {
+    if (rows.length < 200 || !(period > 0)) return null;
+    const dt = HOP / sampleRate, span = Math.max(1, Math.round(0.05 / dt));
+    const env = [];
+    for (let i = 0; i + span <= rows.length; i += span) {
+      let e = 0;
+      for (let k = i; k < i + span; k += 1) e += rows[k][1];
+      env.push(Math.log10(1e-9 + e / span));
+    }
+    const corr = (lag) => {
+      let sxy = 0, sxx = 0, syy = 0, mx = 0, my = 0, n = env.length - lag;
+      if (n < 20) return 0;
+      for (let i = 0; i < n; i += 1) { mx += env[i]; my += env[i + lag]; }
+      mx /= n; my /= n;
+      for (let i = 0; i < n; i += 1) { const x = env[i] - mx, y = env[i + lag] - my; sxy += x * y; sxx += x * x; syy += y * y; }
+      return sxx && syy ? sxy / Math.sqrt(sxx * syy) : 0;
+    };
+    const step = period / (span * dt);
+    const beatLike = Math.max(corr(Math.round(step)), corr(Math.round(step * 2)), corr(Math.round(step * 4)));
+    let power = 0;
+    for (const r of rows) power += r[1];
+    return { voice: Math.round(Math.max(0, Math.min(1, 1 - beatLike)) * 100) / 100,
+             level: Math.round(10 * Math.log10(1e-12 + power / rows.length) * 10) / 10 };
+  }
   function listen(s, seconds, from) {
     const band = from || s.kickFilter;
     return new Promise((resolve) => {
@@ -192,7 +231,7 @@
       for (const v of buf) sum += v * v;
       power += sum / buf.length; reads += 1;
     }, 150);
-    const { rows, maps, rate } = await listen(s, seconds);
+    const [{ rows, maps, rate }, sung] = await Promise.all([listen(s, seconds), listen(s, seconds, voiceBand(s))]);
     clearInterval(meter);
     const loud = reads && power > 0 ? Math.round(10 * Math.log10(power / reads) * 10) / 10 : null;
     if (rows.length < 200 || maps.length < 5) return { ok: false, error: "silent" };
@@ -255,7 +294,8 @@
     const folds = (Array.isArray(op.tempos) ? op.tempos : []).slice(0, 8).map(Number)
       .filter((bpm) => bpm > 40 && bpm < 240).map((bpm) => told(bpm, 60 / bpm / rate));
     const bpm = Math.round(6000 / found.period) / 100;
-    return { ok: true, ...found, bpm, loud, split: told(bpm, best).split, folds };
+    const voice = voiceOf(sung.rows, best, s.ctx.sampleRate);
+    return { ok: true, ...found, bpm, loud, split: told(bpm, best).split, folds, ...(voice ? { voice: voice.voice, voiceLevel: voice.level } : {}) };
   }
 
   // ---- A schedule: each lane a list of [ms on the shared clock, value].
