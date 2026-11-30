@@ -3679,3 +3679,29 @@ class TempoRideTests(TempCase):
         deck["mixTempo"] = "own"
         with mock.patch.object(al, "deck_read", return_value=deck):
             self.assertEqual(al.mix_ride_rate({"rate": 1.02, "style": "swap"}), 1.0)
+
+
+class HealthLightTests(TempCase):
+    def deck(self, **extra):
+        return {"now": {"uid": "u", "title": "Famax", "service": "beatport"}, "set": [], **extra}
+
+    def test_all_well(self):
+        with mock.patch.object(al, "addon_version", return_value=al.addon_wanted()), \
+             mock.patch.object(al, "accounts_cached", return_value={"beatport": True}):
+            self.assertEqual(al.deck_health(self.deck()), {"level": "ok", "notes": []})
+
+    def test_signed_out_or_no_add_on_is_red(self):
+        with mock.patch.object(al, "addon_version", return_value=al.addon_wanted()), \
+             mock.patch.object(al, "accounts_cached", return_value={"beatport": False}):
+            self.assertEqual(al.deck_health(self.deck())["level"], "bad")
+        with mock.patch.object(al, "addon_version", return_value=None), \
+             mock.patch.object(al, "accounts_cached", return_value={}):
+            self.assertEqual(al.deck_health(self.deck())["level"], "bad")
+
+    def test_a_failed_mix_is_amber_for_a_while(self):
+        mix = {"stage": "failed", "at": int(time.time())}
+        with mock.patch.object(al, "addon_version", return_value=al.addon_wanted()), \
+             mock.patch.object(al, "accounts_cached", return_value={}):
+            self.assertEqual(al.deck_health(self.deck(mixNow=mix))["level"], "warn")
+            mix["at"] -= 3600
+            self.assertEqual(al.deck_health(self.deck(mixNow=mix))["level"], "ok")

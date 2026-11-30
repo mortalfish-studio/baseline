@@ -563,6 +563,8 @@
   "deck.btPlaying": "Playing here",
   "deck.btUse": "Play here",
   "deck.btAdd": "Add",
+  "deck.healthOk": "All well: signed in, and Chrome's add-on is answering. Tap to check again",
+  "deck.healthFix": "Tap to put right what can be, without stopping the music",
   "deck.mixTempo": "Tempo",
   "deck.mixTempoOwn": "Each song's own",
   "deck.mixTempoRide": "Carry it on",

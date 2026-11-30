@@ -1275,7 +1275,39 @@ Item {
           ColumnLayout {
             spacing: 2
             Label { text: strings.t("studio.brand"); font.pixelSize: Style.font.caption; font.letterSpacing: 4; color: root.amber }
-            Label { text: strings.t("deck.title").toUpperCase(); font.pixelSize: 22; font.bold: true; font.letterSpacing: 3; color: root.teal }
+            RowLayout {
+              spacing: 10
+              Label { text: strings.t("deck.title").toUpperCase(); font.pixelSize: 22; font.bold: true; font.letterSpacing: 3; color: root.teal }
+              // The Deck's light: all well (a quiet glow), something to look at, or something wrong.
+              // Hover for what; tap to put right what can be without stopping the music.
+              Item {
+                id: healthLight
+                readonly property var health: root.deck.health || ({ level: "ok", notes: [] })
+                readonly property color tone: health.level === "bad" ? Commons.Color.urgent : health.level === "warn" ? root.amber : root.teal
+                Layout.alignment: Qt.AlignVCenter
+                implicitWidth: 18; implicitHeight: 18
+                Rectangle {
+                  anchors.centerIn: parent
+                  width: 14; height: 14; radius: 7
+                  color: Util.alpha(healthLight.tone, 0.18)
+                  opacity: healthLight.health.level === "ok" ? 0.6 : 1
+                  SequentialAnimation on scale {
+                    running: healthLight.health.level !== "ok" && root.seen && Style.duration(100) > 0
+                    loops: Animation.Infinite
+                    NumberAnimation { to: 1.35; duration: 900; easing.type: Easing.InOutSine }
+                    NumberAnimation { to: 1; duration: 900; easing.type: Easing.InOutSine }
+                  }
+                }
+                Rectangle { anchors.centerIn: parent; width: 7; height: 7; radius: 3.5; color: healthLight.tone }
+                HoverHandler {
+                  cursorShape: healthLight.health.level === "ok" ? Qt.ArrowCursor : Qt.PointingHandCursor
+                  onHoveredChanged: root.hint(healthLight, healthLight.health.notes.length
+                    ? healthLight.health.notes.join("\n") + "\n" + strings.t("deck.healthFix")
+                    : strings.t("deck.healthOk"), hovered)
+                }
+                TapHandler { onTapped: root.run(["deck", "heal"]) }
+              }
+            }
           }
           // The agents at work: a soft waveform in the header's open middle.
           AgentWave {

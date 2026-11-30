@@ -6590,6 +6590,54 @@ def deck_mix_run():
         lock.close()
 
 
+MIX_RETRY_LEFT = 75            # seconds of the playing song a failed mix needs left to try once more
+
+
+def deck_health(deck):
+    """The Deck's light: {level: ok | warn | bad, notes: [...]}, from what's
+    cheap to know at once (the add-on answering, the sign-ins last checked,
+    the last mix). Every note says what's wrong in a few words."""
+    notes, level = [], "ok"
+    def note(text, bad=False):
+        nonlocal level
+        notes.append(text)
+        level = "bad" if bad or level == "bad" else "warn"
+    services = {s.get("service") for s in ([deck["now"]] if deck.get("now") else []) + deck["set"][:12]}
+    browser = services & {"beatport", "ytmusic", "applemusic", "youtube"}
+    have = addon_version() if browser else ""
+    if have is None:
+        note("Chrome's Baseline add-on isn't answering: is Chrome open?", bad=True)
+    elif have and have != addon_wanted():
+        note("An add-on update waits for a quiet moment")
+    accounts = accounts_cached()
+    for service in sorted(browser):
+        if accounts.get(service) is False:
+            note(f"{ACCOUNT_APPS[service][0]} is signed out", bad=True)
+    mix = deck.get("mixNow") or {}
+    if mix.get("stage") == "failed" and time.time() - (mix.get("at") or time.time()) < 900:
+        note("The last mix didn't come together, so that song came in plainly")
+    if deck.get("unplayable") and time.time() - deck["unplayable"].get("at", 0) < 300:
+        note(f"{deck['unplayable']['title'][:40]} wouldn't play")
+    return {"level": level, "notes": notes}
+
+
+def deck_heal():
+    """The light's Fix: what can be put right without stopping the music:
+    the sign-ins checked (Beatport signed back in), an add-on update taken
+    while nothing plays from it, and the Deck's spare Beatport windows tidied
+    when no mix is using them."""
+    deck = deck_read()
+    write_atomic(ACCOUNTS, json.dumps({**accounts_cached(), "beatportTried": 0}) + "\n")
+    state = accounts_check()
+    if addon_version() not in (None, addon_wanted()):
+        addon_reload()
+    if not deck_mixing(deck) and not deck.get("mixDeck") == "b":
+        beatport_bridge({"type": "deck-close"}, timeout=5)
+    out = [k for k, v in (state or {}).items() if v is False and k in ACCOUNT_APPS]
+    toast("The Deck is checked", ("Still signed out: " + ", ".join(ACCOUNT_APPS[k][0] for k in out)) if out
+          else "Signed in everywhere it plays from", glyph="󰄬" if not out else "󰀦")
+
+
 def deck_mix_run_locked():
     deck = deck_read()
     now = deck.get("mixNow") or {}
@@ -6619,8 +6667,19 @@ def deck_mix_run_locked():
         if now.get("soon"):
             # Mix now couldn't: the usual mix near the end can still have a go.
             deck_update(lambda d: d.update(mixNow=None) if (d.get("mixNow") or {}).get("from") == a["uid"] else None)
-        else:
-            mark(stage="failed")
+            return
+        look = mix_op(live, {"type": "look"})
+        left = (look.get("duration") or 0) - (look.get("time") or 0)
+        if not now.get("retry") and wanted() and not look.get("paused") and left > MIX_RETRY_LEFT:
+            # Once more, quickly, from a fresh second window: a deck window lost
+            # (Chrome reloading the add-on, a page that never loaded) is the usual
+            # reason, and a fresh one usually mixes.
+            mix_log("the mix didn't come together: trying once more", {"left": round(left)})
+            if live == "a":
+                beatport_bridge({"type": "deck-close"}, timeout=5)
+            mark(retry=1, quick=True)
+            return deck_mix_run_locked()
+        mark(stage="failed", at=int(time.time()))
         return
     takeover = plan["startMs"] / 1000 + plan["swap"]
     mark(stage="mixing", style=plan["style"], bars=plan["bars"], rate=plan["rate"], startMs=plan["startMs"],
@@ -9533,6 +9592,7 @@ def deck_command(settings, args):
         shown["mixPlan"] = deck_mix_preview(shown)
         shown["mixShapes"] = mix_shapes()
         shown["mixReady"] = deck_mix_ready(shown)
+        shown["health"] = deck_health(shown)
         # Where the song playing is set to mix out (seconds), for the waveform; None near the end.
         shown["mixAt"] = mix_points(deck_details_read().get(deck_song_key(shown["now"]), {}),
                                     shown["now"].get("uid", ""))["out"] if shown.get("now") else None
@@ -9857,6 +9917,8 @@ def deck_command(settings, args):
         account_show(args[1])
     elif action == "reset":
         deck_reset()
+    elif action == "heal":
+        deck_heal()
     elif action == "bt" and args[1:] == ["scan"]:
         print(json.dumps(bt_scan()))
     elif action == "bt" and len(args) == 3 and args[1] in {"pair", "forget"} and BT_MAC.fullmatch(args[2]):
