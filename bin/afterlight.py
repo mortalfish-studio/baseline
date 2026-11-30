@@ -6148,12 +6148,109 @@ def deck_mix_song(song, details=None):
             **{k: v for k, v in mix_points(known, song.get("uid", "")).items() if v}}
 
 
+# ---- How a mix went, by your word: 👍 or 👎 on a song that was mixed in.
+# Kept per pair of songs (the same two together, the same way again, or
+# another way), and per style (one you keep turning down is picked less).
+
+MIX_RATINGS = STATE.parent / "deck-mix-ratings.json"
+MIX_STYLE_SHY = -3             # a style rated down this much more than up isn't picked by itself
+
+
+def mix_ratings():
+    data = read_json(MIX_RATINGS, {})
+    return data if isinstance(data, dict) else {}
+
+
+def deck_rate_mix(uid, rating):
+    """Rate how song uid came in (up, down, or clear), from the song playing
+    or one played tonight."""
+    if rating not in {"up", "down", "clear"}:
+        sys.exit("Usage: afterlight deck rate-mix <uid> up|down|clear")
+    found = {}
+    def mark(d):
+        for song in ([d["now"]] if d.get("now") else []) + d["played"][::-1]:
+            if song.get("uid") == uid and song.get("mixedIn"):
+                if rating == "clear":
+                    song["mixedIn"].pop("rating", None)
+                else:
+                    song["mixedIn"]["rating"] = rating
+                found.update(song=copy.deepcopy(song))
+                return
+    deck_update(mark)
+    song = found.get("song")
+    if not song:
+        sys.exit("That song wasn't mixed in.")
+    came = song["mixedIn"]
+    data = mix_ratings()
+    pairs, styles = data.setdefault("pairs", {}), data.setdefault("styles", {})
+    key = f"{came.get('fromKey', '')}>{deck_song_key(song)}"
+    old = pairs.pop(key, None)
+    if old and old.get("style") in MIX_STYLES:
+        styles[old["style"]] = styles.get(old["style"], 0) - (1 if old["rating"] == "up" else -1)
+    if rating != "clear" and came.get("style") in MIX_STYLES:
+        pairs[key] = {"style": came["style"], "bars": came.get("bars") or 0, "rating": rating, "at": int(time.time())}
+        styles[came["style"]] = styles.get(came["style"], 0) + (1 if rating == "up" else -1)
+    write_atomic(MIX_RATINGS, json.dumps(data) + "\n")
+
+
+def mix_learned(a, b, style):
+    """What your ratings say about mixing a into b: (style, bars) to use, or
+    (None, 0) for whatever suits. A pair you liked goes the same way again;
+    one you didn't goes another way; a style you keep turning down gives way
+    to the next best (a filter for a swap, a swap for the rest)."""
+    data = mix_ratings()
+    pair = (data.get("pairs") or {}).get(f"{deck_song_key(a)}>{deck_song_key(b)}")
+    if pair and pair.get("style") in MIX_STYLES:
+        if pair["rating"] == "up":
+            return pair["style"], pair.get("bars") or 0
+        other = "filter" if pair["style"] == "swap" else "swap" if pair["style"] != "cut" else None
+        return other, 0
+    if style and (data.get("styles") or {}).get(style, 0) <= MIX_STYLE_SHY:
+        return ("filter" if style == "swap" else "swap"), 0
+    return None, 0
+
+
+def deck_tracklist(deck, copy_it=False):
+    """Tonight's set as text: time, artist - title, and how each came in.
+    Tonight is what's played with no gap over an hour, back from now."""
+    songs = [s for s in deck["played"] if s.get("playedAt")] + ([deck["now"]] if deck.get("now") else [])
+    night, last = [], time.time()
+    for s in reversed(songs):
+        ended = s.get("playedAt") or time.time()
+        if last - ended > 3600:
+            break
+        night.insert(0, s)
+        last = s.get("startedAt") or ended - 300
+    names = {"swap": "bass swap", "beat": "beat mix", "smooth": "smooth", "filter": "filter", "cut": "cut"}
+    lines = []
+    for n, s in enumerate(night, 1):
+        at = s.get("startedAt") or (night[n - 2].get("playedAt") if n > 1 else 0) or 0
+        when = time.strftime("%H:%M", time.localtime(at)) if at else "--:--"
+        came = s.get("mixedIn") or {}
+        how = f"  ({names.get(came['style'], came['style'])}" + (f", {came['bars']} bars" if came.get("bars") else "") \
+            + (", 👍" if came.get("rating") == "up" else ", 👎" if came.get("rating") == "down" else "") + ")" \
+            if came.get("style") else ""
+        lines.append(f"{n:>2}. {when}  {s.get('artist', '')} - {s.get('title', '')}{how}")
+    text = "\n".join(lines)
+    if copy_it and text and shutil.which("wl-copy"):
+        subprocess.run(["wl-copy"], input=text, text=True, timeout=4)
+        toast("Tracklist copied", f"{len(lines)} songs, ready to paste", glyph="󰆏")
+    return text
+
+
 def deck_mix_choice(deck, uid):
     """How the mix into song uid should go: (style or None for whatever
     suits, bars or 0, picked by hand for this one song)."""
     picked = (deck.get("mixPicks") or {}).get(uid)
     style = picked if picked in MIX_STYLES else deck.get("mixStyle") if deck.get("mixStyle") in MIX_STYLES else None
     bars = deck.get("mixBars") if deck.get("mixBars") in MIX_LENGTHS else 0
+    b = next((s for s in deck["set"] if s["uid"] == uid), None)
+    if picked not in MIX_STYLES and deck.get("now") and b:
+        # Nothing picked for this one: what you've said about mixes before.
+        a = deck["now"]
+        learned, learned_bars = mix_learned(a, b, style or mix_style(a, b))
+        if learned:
+            style, bars = learned, bars or learned_bars
     return style, bars, picked in MIX_STYLES
 
 
@@ -6259,7 +6356,10 @@ def deck_mixed_in(d, from_uid, to_uid, live):
     if (d.get("now") or {}).get("uid") != from_uid or not d["set"] or d["set"][0]["uid"] != to_uid:
         return False
     d["played"] = (d["played"] + [{**d["now"], "playedAt": int(time.time())}])[-DECK_HISTORY:]
-    d["now"], d["set"] = d["set"][0], d["set"][1:]
+    mix = d.get("mixNow") or {}
+    came = {"style": mix.get("style"), "bars": mix.get("bars"), "rate": mix.get("rate"),
+            "from": d["now"].get("title", ""), "fromKey": deck_song_key(d["now"])}
+    d["now"], d["set"] = {**d["set"][0], "startedAt": int(time.time()), "mixedIn": came}, d["set"][1:]
     d["playing"], d["paused"], d["silent"] = True, False, None
     d["mixDeck"] = live
     d["mixNow"] = {**(d.get("mixNow") or {}), "stage": "out"}
@@ -6735,6 +6835,9 @@ def deck_start(deck, song=None, start_at=0, tries=0, natural=False, room_after=N
     if deck.get("now") and deck["now"]["uid"] != song["uid"]:
         deck["played"] = (deck["played"] + [{**deck["now"], "playedAt": int(time.time())}])[-DECK_HISTORY:]
     deck_mix_stop(deck)
+    if not was or was.get("uid") != song["uid"]:
+        song = {k: v for k, v in song.items() if k != "mixedIn"}
+        song["startedAt"] = int(time.time())       # for the night's tracklist
     deck["now"] = song
     deck["set"] = [s for s in deck["set"] if s["uid"] != song["uid"]]
     deck["playing"] = True
@@ -9919,6 +10022,10 @@ def deck_command(settings, args):
         deck_reset()
     elif action == "heal":
         deck_heal()
+    elif action == "rate-mix" and len(args) == 3:
+        deck_rate_mix(args[1], args[2])
+    elif action == "tracklist":
+        print(deck_tracklist(deck_read(), copy_it="--copy" in args))
     elif action == "bt" and args[1:] == ["scan"]:
         print(json.dumps(bt_scan()))
     elif action == "bt" and len(args) == 3 and args[1] in {"pair", "forget"} and BT_MAC.fullmatch(args[2]):

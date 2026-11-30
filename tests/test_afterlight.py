@@ -57,7 +57,7 @@ _STATE = tempfile.TemporaryDirectory()
 def setUpModule():
     """No test ever touches the Deck's real files, or starts a lookup in the background."""
     here = Path(_STATE.name)
-    for name in ("DECK", "DECK_NOW", "DECK_LOCK", "DECK_RUN_LOCK", "DECK_UNDO", "DECK_DETAILS", "DECK_DETAILS_LOCK", "DECK_SETS", "ACCOUNTS"):
+    for name in ("DECK", "DECK_NOW", "DECK_LOCK", "DECK_RUN_LOCK", "DECK_UNDO", "DECK_DETAILS", "DECK_DETAILS_LOCK", "DECK_SETS", "ACCOUNTS", "MIX_RATINGS"):
         mock.patch.object(al, name, here / name.lower()).start()
     mock.patch.object(al, "deck_details_soon", lambda deck: None).start()
     mock.patch.object(al, "accounts_soon", lambda: None).start()
@@ -3705,3 +3705,38 @@ class HealthLightTests(TempCase):
             self.assertEqual(al.deck_health(self.deck(mixNow=mix))["level"], "warn")
             mix["at"] -= 3600
             self.assertEqual(al.deck_health(self.deck(mixNow=mix))["level"], "ok")
+
+
+class MixRatingTests(TempCase):
+    def setUp(self):
+        super().setUp()
+        a = {"uid": "a1", "title": "Famax", "artist": "Raffa", "service": "beatport", "id": 1, "bpm": 124, "key": "4A"}
+        b = {"uid": "b1", "title": "Tra Tra", "artist": "Hugel", "service": "beatport", "id": 2, "bpm": 125, "key": "4A"}
+        self.a, self.b = a, b
+        deck = al.deck_read()
+        deck.update(now={**b, "startedAt": int(time.time()), "mixedIn": {"style": "swap", "bars": 16, "fromKey": "bp:1", "from": "Famax"}},
+                    played=[{**a, "startedAt": int(time.time()) - 300, "playedAt": int(time.time())}], set=[])
+        al.write_atomic(al.DECK, json.dumps(deck))
+        al.MIX_RATINGS.unlink(missing_ok=True)
+
+    def test_a_liked_mix_goes_the_same_way_again(self):
+        al.deck_rate_mix("b1", "up")
+        self.assertEqual(al.deck_read()["now"]["mixedIn"]["rating"], "up")
+        self.assertEqual(al.mix_learned(self.a, self.b, "swap"), ("swap", 16))
+
+    def test_a_disliked_mix_goes_another_way(self):
+        al.deck_rate_mix("b1", "down")
+        self.assertEqual(al.mix_learned(self.a, self.b, "swap"), ("filter", 0))
+        al.deck_rate_mix("b1", "clear")
+        self.assertEqual(al.mix_learned(self.a, self.b, "swap"), (None, 0))
+        self.assertEqual(al.mix_ratings()["styles"]["swap"], 0)
+
+    def test_a_style_turned_down_often_gives_way(self):
+        al.write_atomic(al.MIX_RATINGS, json.dumps({"styles": {"swap": -3}}))
+        self.assertEqual(al.mix_learned({"uid": "x"}, {"uid": "y"}, "swap"), ("filter", 0))
+
+    def test_the_tracklist_reads_tonight_with_how_each_came_in(self):
+        al.deck_rate_mix("b1", "up")
+        text = al.deck_tracklist(al.deck_read())
+        self.assertIn("Raffa - Famax", text.splitlines()[0])
+        self.assertIn("Hugel - Tra Tra  (bass swap, 16 bars, 👍)", text.splitlines()[1])

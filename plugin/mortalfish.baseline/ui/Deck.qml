@@ -2370,6 +2370,17 @@ Item {
                     color: root.teal
                     elide: Text.ElideRight
                   }
+                  // Just mixed in: how was it? (For three minutes, or until answered.)
+                  Row {
+                    id: askMix
+                    property double clock: Date.now() / 1000
+                    Timer { interval: 10000; repeat: true; running: root.seen && !!(root.now && root.now.mixedIn); onTriggered: askMix.clock = Date.now() / 1000 }
+                    visible: !!(root.now && root.now.mixedIn && root.now.mixedIn.style) && !root.mixLive
+                             && (!!root.now.mixedIn.rating || clock - (root.now.startedAt || 0) < 180)
+                    spacing: 8
+                    Label { text: strings.t("deck.mixHow"); font.pixelSize: Style.font.caption; opacity: 0.6; visible: !(root.now && root.now.mixedIn && root.now.mixedIn.rating) }
+                    MixThumbs { uid: root.now ? root.now.uid : ""; rating: root.now && root.now.mixedIn ? root.now.mixedIn.rating || "" : "" }
+                  }
                   // In a room: let the bars hear it through the microphone (or not).
                   HeadLink {
                     visible: root.inSonos && !progressBox.waved
@@ -3694,11 +3705,17 @@ Item {
                   // It grows once the song and what's played arrive: keep the top in view.
                   onHeightChanged: if (!setList.moved) topAgain.restart()
                   // What's played, opened from the header's 󰋚: the night so far, newest last.
-                  Label {
+                  RowLayout {
                     visible: root.playedOpen && (root.deck.played || []).length > 0 && root.filter === ""
-                    text: strings.t("deck.played").toUpperCase() + "  ·  " + (root.deck.played || []).length
-                    font.pixelSize: Style.font.caption; font.letterSpacing: 2; opacity: 0.5
-                    bottomPadding: 4
+                    width: setList.width
+                    Label {
+                      Layout.fillWidth: true
+                      text: strings.t("deck.played").toUpperCase() + "  ·  " + (root.deck.played || []).length
+                      font.pixelSize: Style.font.caption; font.letterSpacing: 2; opacity: 0.5
+                      bottomPadding: 4
+                    }
+                    HeadLink { glyph: "󰆏"; text: strings.t("deck.tracklistCopy"); tip: strings.t("deck.tracklistTip")
+                               onTapped: root.run(["deck", "tracklist", "--copy"]) }
                   }
                   Repeater {
                     model: root.playedOpen && root.filter === "" ? (root.deck.played || []) : []
@@ -3726,7 +3743,21 @@ Item {
                         anchors.leftMargin: 40; anchors.rightMargin: 8
                         spacing: 10
                         Cover { url: was.modelData.thumb || ""; size: 30 }
-                        Label { Layout.fillWidth: true; text: was.modelData.title + "  ·  " + was.modelData.artist; font.pixelSize: Style.font.caption }
+                        Label { Layout.fillWidth: true; text: was.modelData.title + "  ·  " + was.modelData.artist; font.pixelSize: Style.font.caption; elide: Text.ElideRight }
+                        // How it came in, and what you thought of it.
+                        Label {
+                          visible: !!(was.modelData.mixedIn && was.modelData.mixedIn.style)
+                          text: was.modelData.mixedIn && was.modelData.mixedIn.style
+                                ? root.mixGlyph(root.mixKind(was.modelData.mixedIn.style)) + "  " + strings.t("deck.mixStyle." + root.mixKind(was.modelData.mixedIn.style)) : ""
+                          font.family: "Iosevka Nerd Font Propo"
+                          font.pixelSize: Style.font.caption
+                          color: was.modelData.mixedIn ? root.mixTone(root.mixKind(was.modelData.mixedIn.style || "swap")) : root.ink
+                        }
+                        MixThumbs {
+                          visible: !!was.modelData.mixedIn && (wasHover.hovered || !!was.modelData.mixedIn.rating)
+                          uid: was.modelData.uid
+                          rating: was.modelData.mixedIn ? was.modelData.mixedIn.rating || "" : ""
+                        }
                         Label { text: "󰑙"; font.family: "Iosevka Nerd Font Propo"; visible: wasHover.hovered; color: root.amber }
                       }
                       HoverHandler { id: wasHover; cursorShape: Qt.PointingHandCursor }
@@ -6287,6 +6318,31 @@ Item {
   // A room: tap to play the Deck there, drop a song on it to play it there.
   // In the capsule it has its own volume and can be dragged out; outside, it
   // can be dragged in (or + on hover).
+  // 👍 / 👎 on how a song was mixed in: tap again to take it back.
+  component MixThumbs: Row {
+    id: thumbs
+    property string uid: ""
+    property string rating: ""
+    spacing: 6
+    Repeater {
+      model: [{ key: "up", glyph: "󰔓" }, { key: "down", glyph: "󰔑" }]
+      delegate: Label {
+        required property var modelData
+        readonly property bool on: thumbs.rating === modelData.key
+        text: modelData.glyph
+        font.family: "Iosevka Nerd Font Propo"
+        font.pixelSize: Style.font.caption + 1
+        color: on ? (modelData.key === "up" ? root.teal : Commons.Color.urgent) : root.ink
+        opacity: on ? 1 : thumbHover.hovered ? 0.9 : 0.4
+        scale: thumbHover.hovered ? 1.15 : 1
+        Behavior on scale { NumberAnimation { duration: Style.duration(120); easing.type: Easing.OutCubic } }
+        HoverHandler { id: thumbHover; cursorShape: Qt.PointingHandCursor
+                       onHoveredChanged: root.hint(parent, strings.t(modelData.key === "up" ? "deck.mixGood" : "deck.mixBad"), hovered) }
+        TapHandler { onTapped: root.run(["deck", "rate-mix", thumbs.uid, on ? "clear" : modelData.key]) }
+      }
+    }
+  }
+
   // One speaker in the Bluetooth card: its name, how it is, an action, and forget.
   component BtRow: RowLayout {
     id: br
